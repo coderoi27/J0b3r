@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { AddressPicker } from "@/components/AddressPicker";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
@@ -86,6 +87,8 @@ export default function SolicitantePage() {
   const [approxZone, setApproxZone] = useState("Roma Norte");
   const [alcaldia, setAlcaldia] = useState("Cuauhtémoc");
   const [exactAddress, setExactAddress] = useState("");
+  const [approxLat, setApproxLat] = useState<number | null>(null);
+  const [approxLng, setApproxLng] = useState<number | null>(null);
   const [preferredWindow, setPreferredWindow] = useState("Hoy por la tarde");
   const [submitting, setSubmitting] = useState(false);
 
@@ -239,6 +242,8 @@ export default function SolicitantePage() {
           severity,
           approx_zone: approxZone.trim(),
           alcaldia: alcaldia.trim(),
+          approx_lat: approxLat,
+          approx_lng: approxLng,
           preferred_window: preferredWindow.trim(),
           search_tier: "COLONIA",
           status: "OPEN",
@@ -837,6 +842,17 @@ export default function SolicitantePage() {
                   />
                 </div>
               </div>
+              <AddressPicker
+                defaultColonia={approxZone}
+                defaultAlcaldia={alcaldia}
+                onSelect={(loc) => {
+                  setExactAddress(loc.exactAddress);
+                  if (loc.colonia) setApproxZone(loc.colonia);
+                  if (loc.alcaldia) setAlcaldia(loc.alcaldia);
+                  setApproxLat(loc.lat);
+                  setApproxLng(loc.lng);
+                }}
+              />
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-sm font-medium mb-1">
