@@ -34,7 +34,12 @@ interface SpecialtyRow {
   is_active: boolean;
 }
 
-type AuthState = "loading" | "unauthenticated" | "forbidden" | "admin";
+type AuthState =
+  | "loading"
+  | "bootstrap"
+  | "unauthenticated"
+  | "forbidden"
+  | "admin";
 
 export default function AdminPage() {
   const router = useRouter();
@@ -53,6 +58,11 @@ export default function AdminPage() {
   const [categoryRows, setCategoryRows] = useState<CategoryRow[]>([]);
   const [newSpecName, setNewSpecName] = useState("");
   const [newSpecCatId, setNewSpecCatId] = useState("");
+  const [adminName, setAdminName] = useState("");
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
@@ -63,7 +73,8 @@ export default function AdminPage() {
       } = await backend.auth.getSession();
 
       if (!session?.user?.id) {
-        setAuthState("unauthenticated");
+        const { data: hasAdmin } = await backend.rpc("admin_exists");
+        setAuthState(hasAdmin === false ? "bootstrap" : "unauthenticated");
         return;
       }
 
@@ -74,7 +85,8 @@ export default function AdminPage() {
         .maybeSingle();
 
       if (profile?.role !== "ADMIN") {
-        setAuthState("forbidden");
+        const { data: hasAdmin } = await backend.rpc("admin_exists");
+        setAuthState(hasAdmin === false ? "bootstrap" : "forbidden");
         return;
       }
 
@@ -196,6 +208,53 @@ export default function AdminPage() {
     }
   }
 
+  async function handleBootstrapAdmin(e: React.FormEvent) {
+    e.preventDefault();
+    setBootstrapError(null);
+    setBootstrapping(true);
+    try {
+      const backend = getBackendClient();
+      const {
+        data: { session },
+      } = await backend.auth.getSession();
+
+      if (!session?.user?.id) {
+        const { data, error: signUpErr } = await backend.auth.signUp.email({
+          email: adminEmail.trim(),
+          password: adminPassword,
+          name: adminName.trim(),
+        });
+        if (signUpErr) {
+          setBootstrapError(signUpErr.message || "No se pudo crear la cuenta.");
+          return;
+        }
+        if (!data?.session) {
+          setBootstrapError(
+            "Revisa tu correo para confirmar la cuenta e inicia sesión en /login.",
+          );
+          return;
+        }
+      }
+
+      const { error: rpcErr } = await backend.rpc("bootstrap_first_admin", {
+        p_full_name: adminName.trim(),
+      });
+      if (rpcErr) {
+        setBootstrapError(rpcErr.message);
+        return;
+      }
+
+      setNotice("Administrador Cero registrado. Este formulario quedó bloqueado permanentemente.");
+      await loadData();
+    } catch (err) {
+      setBootstrapError(
+        err instanceof Error ? err.message : "Error al registrar admin.",
+      );
+    } finally {
+      setBootstrapping(false);
+    }
+  }
+
   async function handleSignOut() {
     const backend = getBackendClient();
     await backend.auth.signOut();
@@ -206,6 +265,81 @@ export default function AdminPage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-sm text-[var(--text-muted)]">
         Verificando acceso administrativo...
+      </div>
+    );
+  }
+
+  if (authState === "bootstrap") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg)] px-4 py-10">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 space-y-5">
+          <div className="flex flex-col items-center gap-2 text-center">
+            <JoberLogo height={30} />
+            <h1 className="text-xl font-bold">
+              Configuración inicial — Administrador Cero
+            </h1>
+            <p className="text-xs text-[var(--text-muted)]">
+              No existe ningún administrador registrado todavía. Una vez creado
+              este primer usuario, este formulario desaparecerá y se bloqueará
+              permanentemente en PostgreSQL.
+            </p>
+          </div>
+          <form onSubmit={handleBootstrapAdmin} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Nombre completo
+              </label>
+              <input
+                required
+                value={adminName}
+                onChange={(e) => setAdminName(e.target.value)}
+                placeholder="Ej. Rodrigo Admin"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Correo electrónico
+              </label>
+              <input
+                type="email"
+                required
+                value={adminEmail}
+                onChange={(e) => setAdminEmail(e.target.value)}
+                placeholder="admin@jober.mx"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Contraseña (mín. 8 caracteres)
+              </label>
+              <input
+                type="password"
+                minLength={8}
+                required
+                value={adminPassword}
+                onChange={(e) => setAdminPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-sm"
+              />
+            </div>
+            {bootstrapError && (
+              <div className="rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                {bootstrapError}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={bootstrapping}
+              className="w-full rounded-lg bg-[var(--accent)] py-2.5 text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
+            >
+              {bootstrapping
+                ? "Registrando Administrador Cero..."
+                : "Crear primer Administrador"}
+            </button>
+          </form>
+        </div>
       </div>
     );
   }
