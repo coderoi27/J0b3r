@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
+import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
@@ -68,6 +69,8 @@ export default function SolicitantePage() {
   const [privateDetails, setPrivateDetails] = useState<
     Record<string, PrivateDetail>
   >({});
+  const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
+  const [joberUserIds, setJoberUserIds] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,9 +162,38 @@ export default function SolicitantePage() {
           map[p.request_id] = p;
         }
         setPrivateDetails(map);
+
+        const { data: revRows } = await backend
+          .from("reviews")
+          .select(
+            "id, request_id, author_id, rating, comment, badge_tags, is_published",
+          )
+          .in("request_id", ids)
+          .eq("author_id", uid);
+        const revMap: Record<string, ReviewRow> = {};
+        for (const rv of (revRows ?? []) as ReviewRow[]) {
+          revMap[rv.request_id] = rv;
+        }
+        setMyReviews(revMap);
+
+        const assignedIds = reqList
+          .map((r) => r.assigned_jober_id)
+          .filter((x): x is string => Boolean(x));
+        if (assignedIds.length > 0) {
+          const { data: jps } = await backend
+            .from("jober_profiles")
+            .select("id, user_id")
+            .in("id", assignedIds);
+          const jMap: Record<string, string> = {};
+          for (const jp of (jps ?? []) as { id: string; user_id: string }[]) {
+            jMap[jp.id] = jp.user_id;
+          }
+          setJoberUserIds(jMap);
+        }
       } else {
         setProposals([]);
         setPrivateDetails({});
+        setMyReviews({});
       }
     } catch (err) {
       setError(
@@ -930,6 +962,19 @@ export default function SolicitantePage() {
                         </button>
                       </div>
                     )}
+                    {req.status === "COMPLETED" &&
+                      userId &&
+                      req.assigned_jober_id &&
+                      joberUserIds[req.assigned_jober_id] && (
+                        <ReviewBox
+                          requestId={req.id}
+                          authorId={userId}
+                          targetId={joberUserIds[req.assigned_jober_id]}
+                          direction="REQUESTER_TO_JOBER"
+                          existingReview={myReviews[req.id]}
+                          onSubmitted={loadData}
+                        />
+                      )}
 
                     {reqProps.length > 0 && (
                       <div className="pt-2 border-t border-[var(--border)] space-y-2">

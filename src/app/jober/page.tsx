@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
+import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
@@ -32,6 +33,7 @@ interface RequestRow {
   status: string;
   preferred_window: string | null;
   assigned_jober_id: string | null;
+  requester_id: string;
 }
 
 interface PrivateDetail {
@@ -52,6 +54,8 @@ export default function JoberPage() {
   const [privateDetails, setPrivateDetails] = useState<
     Record<string, PrivateDetail>
   >({});
+  const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
+  const [userId, setUserId] = useState<string | null>(null);
   const [quoteFor, setQuoteFor] = useState<string | null>(null);
   const [price, setPrice] = useState("450");
   const [windowText, setWindowText] = useState("Hoy a las 5:00 PM");
@@ -91,19 +95,20 @@ export default function JoberPage() {
 
       const joberRow = jp as JoberProfile;
       setJober(joberRow);
+      setUserId(session.user.id);
 
       const [{ data: openReqs }, { data: myReqs }] = await Promise.all([
         backend
           .from("service_requests")
           .select(
-            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id",
+            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
           )
           .in("status", ["OPEN", "QUOTED"])
           .order("created_at", { ascending: false }),
         backend
           .from("service_requests")
           .select(
-            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id",
+            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
           )
           .eq("assigned_jober_id", joberRow.id)
           .order("created_at", { ascending: false }),
@@ -114,18 +119,30 @@ export default function JoberPage() {
       setAssigned(myList);
 
       if (myList.length > 0) {
-        const { data: privs } = await backend
-          .from("service_request_private_details")
-          .select("request_id, exact_address, arrival_pin")
-          .in(
-            "request_id",
-            myList.map((r) => r.id),
-          );
+        const myIds = myList.map((r) => r.id);
+        const [{ data: privs }, { data: revRows }] = await Promise.all([
+          backend
+            .from("service_request_private_details")
+            .select("request_id, exact_address, arrival_pin")
+            .in("request_id", myIds),
+          backend
+            .from("reviews")
+            .select(
+              "id, request_id, author_id, rating, comment, badge_tags, is_published",
+            )
+            .in("request_id", myIds)
+            .eq("author_id", session.user.id),
+        ]);
         const map: Record<string, PrivateDetail> = {};
         for (const p of (privs ?? []) as PrivateDetail[]) {
           map[p.request_id] = p;
         }
         setPrivateDetails(map);
+        const revMap: Record<string, ReviewRow> = {};
+        for (const rv of (revRows ?? []) as ReviewRow[]) {
+          revMap[rv.request_id] = rv;
+        }
+        setMyReviews(revMap);
       }
     } catch (err) {
       setError(
@@ -463,6 +480,18 @@ export default function JoberPage() {
                         >
                           Marcar trabajo finalizado
                         </button>
+                      </div>
+                    )}
+                    {req.status === "COMPLETED" && userId && (
+                      <div className="pt-2">
+                        <ReviewBox
+                          requestId={req.id}
+                          authorId={userId}
+                          targetId={req.requester_id}
+                          direction="JOBER_TO_REQUESTER"
+                          existingReview={myReviews[req.id]}
+                          onSubmitted={loadData}
+                        />
                       </div>
                     )}
                   </div>
