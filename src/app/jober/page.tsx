@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
+import { JobEvidenceBox } from "@/components/JobEvidenceBox";
 import { JoberLogo } from "@/components/JoberLogo";
+import { KycCard } from "@/components/KycCard";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
@@ -37,6 +39,7 @@ interface RequestRow {
   preferred_window: string | null;
   assigned_jober_id: string | null;
   requester_id: string;
+  specialty_id: string;
 }
 
 interface PrivateDetail {
@@ -111,14 +114,14 @@ export default function JoberPage() {
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id",
             )
             .in("status", ["OPEN", "QUOTED"])
             .order("created_at", { ascending: false }),
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id",
             )
             .eq("assigned_jober_id", joberRow.id)
             .order("created_at", { ascending: false }),
@@ -508,6 +511,17 @@ export default function JoberPage() {
                         />
                       )}
 
+                    {(req.status === "IN_PROGRESS" ||
+                      req.status === "PENDING_PAYMENT" ||
+                      req.status === "COMPLETED") &&
+                      jober && (
+                        <JobEvidenceBox
+                          requestId={req.id}
+                          joberId={jober.id}
+                          specialtyId={req.specialty_id}
+                        />
+                      )}
+
                     {req.status === "COMPLETED" && userId && (
                       <div className="pt-2">
                         <ReviewBox
@@ -571,42 +585,45 @@ export default function JoberPage() {
         )}
 
         {tab === "perfil" && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
-            <div>
-              <h1 className="text-xl font-bold">{jober.display_name}</h1>
-              <p className="text-sm text-[var(--text-muted)]">
-                Trabajos completados: {jober.completed_jobs} · Nivel:{" "}
-                {jober.experience_level} · {jober.xp_points} XP
-              </p>
-            </div>
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase text-[var(--text-muted)]">
-                Medallas obtenidas ({myBadges.length})
-              </p>
-              {myBadges.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)]">
-                  Aún no tienes medallas. Completa trabajos y recibe reseñas
-                  para ganarlas.
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+              <div>
+                <h1 className="text-xl font-bold">{jober.display_name}</h1>
+                <p className="text-sm text-[var(--text-muted)]">
+                  Trabajos completados: {jober.completed_jobs} · Nivel:{" "}
+                  {jober.experience_level} · {jober.xp_points} XP
                 </p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {myBadges.map((b) => (
-                    <span
-                      key={b.badge_code}
-                      className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent)]"
-                    >
-                      {b.badge_code === "TRUST"
-                        ? "★ Confianza"
-                        : b.badge_code === "FAIR_PRICE"
-                          ? "$ Precio Justo"
-                          : b.badge_code === "PROFESSIONAL"
-                            ? "✓ Trato Profesional"
-                            : "⚡ Rapidez"}
-                    </span>
-                  ))}
-                </div>
-              )}
+              </div>
+              <div className="space-y-2">
+                <p className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+                  Medallas obtenidas ({myBadges.length})
+                </p>
+                {myBadges.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Aún no tienes medallas. Completa trabajos y recibe reseñas
+                    para ganarlas.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {myBadges.map((b) => (
+                      <span
+                        key={b.badge_code}
+                        className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent)]"
+                      >
+                        {b.badge_code === "TRUST"
+                          ? "★ Confianza"
+                          : b.badge_code === "FAIR_PRICE"
+                            ? "$ Precio Justo"
+                            : b.badge_code === "PROFESSIONAL"
+                              ? "✓ Trato Profesional"
+                              : "⚡ Rapidez"}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
+            {userId && <KycCard userId={userId} />}
           </div>
         )}
       </main>

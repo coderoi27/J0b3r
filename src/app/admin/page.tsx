@@ -21,6 +21,11 @@ interface DisputeRow {
   created_at: string;
 }
 
+interface CategoryRow {
+  id: string;
+  name: string;
+}
+
 interface SpecialtyRow {
   id: string;
   name: string;
@@ -41,12 +46,15 @@ export default function AdminPage() {
   const [kycRows, setKycRows] = useState<KycRow[]>([]);
   const [disputeRows, setDisputeRows] = useState<DisputeRow[]>([]);
   const [specialtyRows, setSpecialtyRows] = useState<SpecialtyRow[]>([]);
+  const [categoryRows, setCategoryRows] = useState<CategoryRow[]>([]);
+  const [newSpecName, setNewSpecName] = useState("");
+  const [newSpecCatId, setNewSpecCatId] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
       const backend = getBackendClient();
-      const [cats, specs, badges, specList] = await Promise.all([
+      const [cats, specs, badges, specList, catList] = await Promise.all([
         backend
           .from("service_categories")
           .select("*", { count: "exact", head: true }),
@@ -60,6 +68,10 @@ export default function AdminPage() {
           .from("service_specialties")
           .select("id, name, slug, is_active")
           .order("name"),
+        backend
+          .from("service_categories")
+          .select("id, name")
+          .order("sort_order"),
       ]);
       setCounts({
         categories: cats.count ?? 0,
@@ -67,6 +79,11 @@ export default function AdminPage() {
         badges: badges.count ?? 0,
       });
       setSpecialtyRows((specList.data ?? []) as SpecialtyRow[]);
+      const cRows = (catList.data ?? []) as CategoryRow[];
+      setCategoryRows(cRows);
+      if (cRows.length > 0) {
+        setNewSpecCatId((prev) => prev || cRows[0].id);
+      }
 
       const {
         data: { session },
@@ -112,6 +129,32 @@ export default function AdminPage() {
     if (!error) {
       setNotice(`Verificación marcada como ${status}.`);
       await loadData();
+    }
+  }
+
+  async function handleAddSpecialty(e: React.FormEvent) {
+    e.preventDefault();
+    const name = newSpecName.trim();
+    if (!name || !newSpecCatId) return;
+    const slug = name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+    const backend = getBackendClient();
+    const { error } = await backend.from("service_specialties").insert({
+      category_id: newSpecCatId,
+      name,
+      slug,
+      is_active: true,
+    });
+    if (!error) {
+      setNewSpecName("");
+      setNotice(`Especialidad "${name}" agregada al catálogo.`);
+      await loadData();
+    } else {
+      setNotice(`Error: ${error.message}`);
     }
   }
 
@@ -259,10 +302,41 @@ export default function AdminPage() {
         )}
 
         {section === "catalogo" && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
             <h2 className="font-semibold">
               Especialidades en PostgreSQL ({specialtyRows.length})
             </h2>
+            {isAdmin && (
+              <form
+                onSubmit={handleAddSpecialty}
+                className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
+              >
+                <select
+                  value={newSpecCatId}
+                  onChange={(e) => setNewSpecCatId(e.target.value)}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+                >
+                  {categoryRows.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  required
+                  value={newSpecName}
+                  onChange={(e) => setNewSpecName(e.target.value)}
+                  placeholder="Nueva especialidad (ej. Jardinería)"
+                  className="flex-1 min-w-44 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                >
+                  + Agregar
+                </button>
+              </form>
+            )}
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {specialtyRows.map((s) => (
                 <div

@@ -86,19 +86,26 @@ function extractMexicoParts(
   for (const c of components) {
     if (
       !colonia &&
-      (c.types.includes("sublocality_level_1") ||
-        c.types.includes("neighborhood") ||
-        c.types.includes("sublocality"))
+      (c.types.includes("neighborhood") ||
+        c.types.includes("sublocality_level_2") ||
+        c.types.includes("sublocality_level_1"))
     ) {
       colonia = c.long_name;
     }
     if (
       !alcaldia &&
-      (c.types.includes("locality") ||
-        c.types.includes("administrative_area_level_2"))
+      (c.types.includes("administrative_area_level_3") ||
+        c.types.includes("administrative_area_level_2") ||
+        c.types.includes("sublocality"))
     ) {
-      alcaldia = c.long_name;
+      if (c.long_name !== colonia) {
+        alcaldia = c.long_name;
+      }
     }
+  }
+  if (!alcaldia) {
+    const loc = components.find((c) => c.types.includes("locality"));
+    if (loc) alcaldia = loc.long_name;
   }
   return { colonia, alcaldia };
 }

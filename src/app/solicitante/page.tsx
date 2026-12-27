@@ -7,6 +7,7 @@ import { AddressPicker } from "@/components/AddressPicker";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
+import { KycCard } from "@/components/KycCard";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
@@ -1073,15 +1074,17 @@ export default function SolicitantePage() {
 
         {/* TAB 4: PERFIL */}
         {tab === "perfil" && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-2">
-            <h1 className="text-xl font-bold">{userName}</h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Zona registrada: {userColonia}, {userAlcaldia}
-            </p>
-            <p className="text-sm text-[var(--text-muted)]">
-              Rol: Solicitante · Estado KYC: Pendiente de verificación (próximo
-              paso)
-            </p>
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-2">
+              <h1 className="text-xl font-bold">{userName}</h1>
+              <p className="text-sm text-[var(--text-muted)]">
+                Zona registrada: {userColonia}, {userAlcaldia}
+              </p>
+              <p className="text-sm text-[var(--text-muted)]">
+                Rol: Solicitante
+              </p>
+            </div>
+            {userId && <KycCard userId={userId} />}
           </div>
         )}
       </main>
