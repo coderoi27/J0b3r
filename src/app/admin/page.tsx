@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
 import { getBackendClient } from "@/lib/backend";
@@ -33,7 +34,11 @@ interface SpecialtyRow {
   is_active: boolean;
 }
 
+type AuthState = "loading" | "unauthenticated" | "forbidden" | "admin";
+
 export default function AdminPage() {
+  const router = useRouter();
+  const [authState, setAuthState] = useState<AuthState>("loading");
   const [section, setSection] = useState<
     "resumen" | "kyc" | "catalogo" | "disputas"
   >("resumen");
@@ -42,7 +47,6 @@ export default function AdminPage() {
     specialties: 0,
     badges: 0,
   });
-  const [isAdmin, setIsAdmin] = useState(false);
   const [kycRows, setKycRows] = useState<KycRow[]>([]);
   const [disputeRows, setDisputeRows] = useState<DisputeRow[]>([]);
   const [specialtyRows, setSpecialtyRows] = useState<SpecialtyRow[]>([]);
@@ -54,25 +58,57 @@ export default function AdminPage() {
   const loadData = useCallback(async () => {
     try {
       const backend = getBackendClient();
-      const [cats, specs, badges, specList, catList] = await Promise.all([
-        backend
-          .from("service_categories")
-          .select("*", { count: "exact", head: true }),
-        backend
-          .from("service_specialties")
-          .select("*", { count: "exact", head: true }),
-        backend
-          .from("badge_definitions")
-          .select("*", { count: "exact", head: true }),
-        backend
-          .from("service_specialties")
-          .select("id, name, slug, is_active")
-          .order("name"),
-        backend
-          .from("service_categories")
-          .select("id, name")
-          .order("sort_order"),
-      ]);
+      const {
+        data: { session },
+      } = await backend.auth.getSession();
+
+      if (!session?.user?.id) {
+        setAuthState("unauthenticated");
+        return;
+      }
+
+      const { data: profile } = await backend
+        .from("user_profiles")
+        .select("role")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (profile?.role !== "ADMIN") {
+        setAuthState("forbidden");
+        return;
+      }
+
+      setAuthState("admin");
+
+      const [cats, specs, badges, specList, catList, kyc, disp] =
+        await Promise.all([
+          backend
+            .from("service_categories")
+            .select("*", { count: "exact", head: true }),
+          backend
+            .from("service_specialties")
+            .select("*", { count: "exact", head: true }),
+          backend
+            .from("badge_definitions")
+            .select("*", { count: "exact", head: true }),
+          backend
+            .from("service_specialties")
+            .select("id, name, slug, is_active")
+            .order("name"),
+          backend
+            .from("service_categories")
+            .select("id, name")
+            .order("sort_order"),
+          backend
+            .from("verification_records")
+            .select("id, user_id, status, created_at")
+            .order("created_at", { ascending: false }),
+          backend
+            .from("disputes")
+            .select("id, request_id, reason, details, status, created_at")
+            .order("created_at", { ascending: false }),
+        ]);
+
       setCounts({
         categories: cats.count ?? 0,
         specialties: specs.count ?? 0,
@@ -84,35 +120,10 @@ export default function AdminPage() {
       if (cRows.length > 0) {
         setNewSpecCatId((prev) => prev || cRows[0].id);
       }
-
-      const {
-        data: { session },
-      } = await backend.auth.getSession();
-      if (!session?.user?.id) return;
-
-      const { data: profile } = await backend
-        .from("user_profiles")
-        .select("role")
-        .eq("id", session.user.id)
-        .maybeSingle();
-
-      if (profile?.role === "ADMIN") {
-        setIsAdmin(true);
-        const [{ data: kyc }, { data: disp }] = await Promise.all([
-          backend
-            .from("verification_records")
-            .select("id, user_id, status, created_at")
-            .order("created_at", { ascending: false }),
-          backend
-            .from("disputes")
-            .select("id, request_id, reason, details, status, created_at")
-            .order("created_at", { ascending: false }),
-        ]);
-        setKycRows((kyc ?? []) as KycRow[]);
-        setDisputeRows((disp ?? []) as DisputeRow[]);
-      }
+      setKycRows((kyc.data ?? []) as KycRow[]);
+      setDisputeRows((disp.data ?? []) as DisputeRow[]);
     } catch {
-      // Sin conexión aún en entorno local.
+      setAuthState("unauthenticated");
     }
   }, []);
 
@@ -158,6 +169,17 @@ export default function AdminPage() {
     }
   }
 
+  async function toggleSpecialty(row: SpecialtyRow) {
+    const backend = getBackendClient();
+    const { error } = await backend
+      .from("service_specialties")
+      .update({ is_active: !row.is_active })
+      .eq("id", row.id);
+    if (!error) {
+      await loadData();
+    }
+  }
+
   async function resolveDispute(id: string) {
     const backend = getBackendClient();
     const { error } = await backend
@@ -174,13 +196,81 @@ export default function AdminPage() {
     }
   }
 
+  async function handleSignOut() {
+    const backend = getBackendClient();
+    await backend.auth.signOut();
+    router.push("/login");
+  }
+
+  if (authState === "loading") {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-sm text-[var(--text-muted)]">
+        Verificando acceso administrativo...
+      </div>
+    );
+  }
+
+  if (authState === "unauthenticated") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[var(--bg)] px-4 text-center">
+        <JoberLogo height={34} />
+        <h1 className="text-xl font-bold">Acceso restringido — Consola Admin</h1>
+        <p className="max-w-sm text-sm text-[var(--text-muted)]">
+          Inicia sesión con una cuenta de rol <strong>ADMIN</strong> para
+          acceder al panel operativo, catálogo, KYC y disputas.
+        </p>
+        <div className="flex gap-3">
+          <Link
+            href="/login"
+            className="rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Iniciar sesión
+          </Link>
+          <Link
+            href="/"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-5 py-2.5 text-sm font-semibold"
+          >
+            Volver al inicio
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState === "forbidden") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[var(--bg)] px-4 text-center">
+        <JoberLogo height={34} />
+        <h1 className="text-xl font-bold">No tienes permisos de Admin</h1>
+        <p className="max-w-sm text-sm text-[var(--text-muted)]">
+          Tu sesión actual no pertenece al rol <strong>ADMIN</strong>. Cambia de
+          cuenta o regresa a tu portal.
+        </p>
+        <div className="flex gap-3">
+          <button
+            onClick={handleSignOut}
+            className="rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
+          >
+            Cambiar de cuenta
+          </button>
+          <Link
+            href="/"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-5 py-2.5 text-sm font-semibold"
+          >
+            Inicio
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex bg-[var(--bg)] text-[var(--text)]">
       <aside className="hidden md:flex w-60 flex-col border-r border-[var(--border)] bg-[var(--surface)] p-5 gap-6">
         <Link href="/">
           <JoberLogo height={26} />
         </Link>
-        <nav className="flex flex-col gap-1 text-sm font-medium">
+        <nav className="flex flex-col gap-1 text-sm font-medium flex-1">
           {(
             [
               ["resumen", "Resumen"],
@@ -202,6 +292,12 @@ export default function AdminPage() {
             </button>
           ))}
         </nav>
+        <button
+          onClick={handleSignOut}
+          className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+        >
+          Cerrar sesión
+        </button>
       </aside>
 
       <main className="flex-1 p-6 sm:p-8 space-y-6">
@@ -249,21 +345,16 @@ export default function AdminPage() {
 
         {section === "resumen" && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-sm text-[var(--text-muted)]">
-            Resumen conectado en vivo a PostgreSQL + RLS en AWS Amplify Gen 3.{" "}
-            {isAdmin
-              ? `Sesión ADMIN activa · ${kycRows.length} KYC · ${disputeRows.length} disputas.`
-              : "Inicia sesión con un usuario de rol ADMIN para administrar colas privadas (KYC y disputas)."}
+            Sesión <strong>ADMIN</strong> verificada · {kycRows.length}{" "}
+            verificaciones KYC · {disputeRows.length} disputas ·{" "}
+            {specialtyRows.length} especialidades.
           </div>
         )}
 
         {section === "kyc" && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
             <h2 className="font-semibold">Cola de verificaciones KYC</h2>
-            {!isAdmin ? (
-              <p className="text-sm text-[var(--text-muted)]">
-                Protegido por política RLS <code>public.is_admin()</code>.
-              </p>
-            ) : kycRows.length === 0 ? (
+            {kycRows.length === 0 ? (
               <p className="text-sm text-[var(--text-muted)]">
                 No hay verificaciones pendientes.
               </p>
@@ -306,47 +397,52 @@ export default function AdminPage() {
             <h2 className="font-semibold">
               Especialidades en PostgreSQL ({specialtyRows.length})
             </h2>
-            {isAdmin && (
-              <form
-                onSubmit={handleAddSpecialty}
-                className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
+            <form
+              onSubmit={handleAddSpecialty}
+              className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
+            >
+              <select
+                value={newSpecCatId}
+                onChange={(e) => setNewSpecCatId(e.target.value)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
               >
-                <select
-                  value={newSpecCatId}
-                  onChange={(e) => setNewSpecCatId(e.target.value)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
-                >
-                  {categoryRows.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  required
-                  value={newSpecName}
-                  onChange={(e) => setNewSpecName(e.target.value)}
-                  placeholder="Nueva especialidad (ej. Jardinería)"
-                  className="flex-1 min-w-44 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                >
-                  + Agregar
-                </button>
-              </form>
-            )}
+                {categoryRows.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                required
+                value={newSpecName}
+                onChange={(e) => setNewSpecName(e.target.value)}
+                placeholder="Nueva especialidad (ej. Jardinería)"
+                className="flex-1 min-w-44 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                + Agregar
+              </button>
+            </form>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {specialtyRows.map((s) => (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
                 >
-                  <span className="font-medium">{s.name}</span>
-                  <span className="text-[var(--accent)] font-semibold">
+                  <span className="font-medium truncate">{s.name}</span>
+                  <button
+                    onClick={() => toggleSpecialty(s)}
+                    className={`shrink-0 font-semibold cursor-pointer ${
+                      s.is_active
+                        ? "text-[var(--accent)]"
+                        : "text-[var(--text-muted)] line-through"
+                    }`}
+                  >
                     {s.is_active ? "Activa" : "Inactiva"}
-                  </span>
+                  </button>
                 </div>
               ))}
             </div>
@@ -356,11 +452,7 @@ export default function AdminPage() {
         {section === "disputas" && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
             <h2 className="font-semibold">Cola de disputas</h2>
-            {!isAdmin ? (
-              <p className="text-sm text-[var(--text-muted)]">
-                Protegido por política RLS <code>public.is_admin()</code>.
-              </p>
-            ) : disputeRows.length === 0 ? (
+            {disputeRows.length === 0 ? (
               <p className="text-sm text-[var(--text-muted)]">
                 Sin disputas abiertas.
               </p>
