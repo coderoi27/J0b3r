@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { DisputeButton } from "@/components/DisputeButton";
+import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
@@ -504,6 +506,19 @@ export default function JoberPage() {
                           existingReview={myReviews[req.id]}
                           onSubmitted={loadData}
                         />
+                      </div>
+                    )}
+                    {userId && (
+                      <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border)]">
+                        <JobChat requestId={req.id} currentUserId={userId} />
+                        {req.status !== "DISPUTED" &&
+                          req.status !== "CANCELLED" && (
+                            <DisputeButton
+                              requestId={req.id}
+                              userId={userId}
+                              onOpened={loadData}
+                            />
+                          )}
                       </div>
                     )}
                   </div>
