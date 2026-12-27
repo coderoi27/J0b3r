@@ -39,7 +39,12 @@ interface RequestRow {
 interface PrivateDetail {
   request_id: string;
   exact_address: string;
-  arrival_pin: string;
+}
+
+interface JoberBadgeRow {
+  badge_code: string;
+  status: string;
+  progress: number;
 }
 
 export default function JoberPage() {
@@ -55,6 +60,7 @@ export default function JoberPage() {
     Record<string, PrivateDetail>
   >({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
+  const [myBadges, setMyBadges] = useState<JoberBadgeRow[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [quoteFor, setQuoteFor] = useState<string | null>(null);
   const [price, setPrice] = useState("450");
@@ -97,22 +103,29 @@ export default function JoberPage() {
       setJober(joberRow);
       setUserId(session.user.id);
 
-      const [{ data: openReqs }, { data: myReqs }] = await Promise.all([
-        backend
-          .from("service_requests")
-          .select(
-            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
-          )
-          .in("status", ["OPEN", "QUOTED"])
-          .order("created_at", { ascending: false }),
-        backend
-          .from("service_requests")
-          .select(
-            "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
-          )
-          .eq("assigned_jober_id", joberRow.id)
-          .order("created_at", { ascending: false }),
-      ]);
+      const [{ data: openReqs }, { data: myReqs }, { data: badges }] =
+        await Promise.all([
+          backend
+            .from("service_requests")
+            .select(
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
+            )
+            .in("status", ["OPEN", "QUOTED"])
+            .order("created_at", { ascending: false }),
+          backend
+            .from("service_requests")
+            .select(
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id",
+            )
+            .eq("assigned_jober_id", joberRow.id)
+            .order("created_at", { ascending: false }),
+          backend
+            .from("jober_badges")
+            .select("badge_code, status, progress")
+            .eq("jober_id", joberRow.id),
+        ]);
+
+      setMyBadges((badges ?? []) as JoberBadgeRow[]);
 
       setRadar((openReqs ?? []) as RequestRow[]);
       const myList = (myReqs ?? []) as RequestRow[];
@@ -123,7 +136,7 @@ export default function JoberPage() {
         const [{ data: privs }, { data: revRows }] = await Promise.all([
           backend
             .from("service_request_private_details")
-            .select("request_id, exact_address, arrival_pin")
+            .select("request_id, exact_address")
             .in("request_id", myIds),
           backend
             .from("reviews")
@@ -200,25 +213,24 @@ export default function JoberPage() {
     setError(null);
     setMessage(null);
     const entered = (pinInputs[requestId] || "").trim();
-    const expected = privateDetails[requestId]?.arrival_pin;
     if (!entered || entered.length !== 4) {
       setError("Ingresa el PIN de 4 dígitos que te dictó el Solicitante.");
       return;
     }
-    if (expected && entered !== expected) {
+    const backend = getBackendClient();
+    const { data: ok, error: rpcErr } = await backend.rpc(
+      "verify_arrival_pin",
+      { p_request_id: requestId, p_pin: entered },
+    );
+    if (rpcErr) {
+      setError(rpcErr.message);
+      return;
+    }
+    if (!ok) {
       setError("PIN incorrecto. Verifica los 4 dígitos con el Solicitante.");
       return;
     }
-    const backend = getBackendClient();
-    const { error: upErr } = await backend
-      .from("service_requests")
-      .update({ status: "IN_PROGRESS" })
-      .eq("id", requestId);
-    if (upErr) {
-      setError(upErr.message);
-      return;
-    }
-    setMessage("PIN verificado. ¡El trabajo ya está en curso!");
+    setMessage("PIN verificado en servidor. ¡El trabajo ya está en curso!");
     await loadData();
   }
 
@@ -532,12 +544,42 @@ export default function JoberPage() {
         )}
 
         {tab === "perfil" && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-2">
-            <h1 className="text-xl font-bold">{jober.display_name}</h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Trabajos completados: {jober.completed_jobs} · Nivel:{" "}
-              {jober.experience_level} · {jober.xp_points} XP
-            </p>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 space-y-4">
+            <div>
+              <h1 className="text-xl font-bold">{jober.display_name}</h1>
+              <p className="text-sm text-[var(--text-muted)]">
+                Trabajos completados: {jober.completed_jobs} · Nivel:{" "}
+                {jober.experience_level} · {jober.xp_points} XP
+              </p>
+            </div>
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+                Medallas obtenidas ({myBadges.length})
+              </p>
+              {myBadges.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Aún no tienes medallas. Completa trabajos y recibe reseñas
+                  para ganarlas.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {myBadges.map((b) => (
+                    <span
+                      key={b.badge_code}
+                      className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent)]"
+                    >
+                      {b.badge_code === "TRUST"
+                        ? "★ Confianza"
+                        : b.badge_code === "FAIR_PRICE"
+                          ? "$ Precio Justo"
+                          : b.badge_code === "PROFESSIONAL"
+                            ? "✓ Trato Profesional"
+                            : "⚡ Rapidez"}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </main>

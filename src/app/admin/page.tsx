@@ -1,9 +1,32 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
 import { getBackendClient } from "@/lib/backend";
+
+interface KycRow {
+  id: string;
+  user_id: string;
+  status: string;
+  created_at: string;
+}
+
+interface DisputeRow {
+  id: string;
+  request_id: string;
+  reason: string;
+  details: string;
+  status: string;
+  created_at: string;
+}
+
+interface SpecialtyRow {
+  id: string;
+  name: string;
+  slug: string;
+  is_active: boolean;
+}
 
 export default function AdminPage() {
   const [section, setSection] = useState<
@@ -14,33 +37,99 @@ export default function AdminPage() {
     specialties: 0,
     badges: 0,
   });
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [kycRows, setKycRows] = useState<KycRow[]>([]);
+  const [disputeRows, setDisputeRows] = useState<DisputeRow[]>([]);
+  const [specialtyRows, setSpecialtyRows] = useState<SpecialtyRow[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const backend = getBackendClient();
+      const [cats, specs, badges, specList] = await Promise.all([
+        backend
+          .from("service_categories")
+          .select("*", { count: "exact", head: true }),
+        backend
+          .from("service_specialties")
+          .select("*", { count: "exact", head: true }),
+        backend
+          .from("badge_definitions")
+          .select("*", { count: "exact", head: true }),
+        backend
+          .from("service_specialties")
+          .select("id, name, slug, is_active")
+          .order("name"),
+      ]);
+      setCounts({
+        categories: cats.count ?? 0,
+        specialties: specs.count ?? 0,
+        badges: badges.count ?? 0,
+      });
+      setSpecialtyRows((specList.data ?? []) as SpecialtyRow[]);
+
+      const {
+        data: { session },
+      } = await backend.auth.getSession();
+      if (!session?.user?.id) return;
+
+      const { data: profile } = await backend
+        .from("user_profiles")
+        .select("role")
+        .eq("id", session.user.id)
+        .maybeSingle();
+
+      if (profile?.role === "ADMIN") {
+        setIsAdmin(true);
+        const [{ data: kyc }, { data: disp }] = await Promise.all([
+          backend
+            .from("verification_records")
+            .select("id, user_id, status, created_at")
+            .order("created_at", { ascending: false }),
+          backend
+            .from("disputes")
+            .select("id, request_id, reason, details, status, created_at")
+            .order("created_at", { ascending: false }),
+        ]);
+        setKycRows((kyc ?? []) as KycRow[]);
+        setDisputeRows((disp ?? []) as DisputeRow[]);
+      }
+    } catch {
+      // Sin conexión aún en entorno local.
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadPublicStats() {
-      try {
-        const backend = getBackendClient();
-        const [cats, specs, badges] = await Promise.all([
-          backend
-            .from("service_categories")
-            .select("*", { count: "exact", head: true }),
-          backend
-            .from("service_specialties")
-            .select("*", { count: "exact", head: true }),
-          backend
-            .from("badge_definitions")
-            .select("*", { count: "exact", head: true }),
-        ]);
-        setCounts({
-          categories: cats.count ?? 0,
-          specialties: specs.count ?? 0,
-          badges: badges.count ?? 0,
-        });
-      } catch {
-        // Sin conexión aún en entorno local.
-      }
+    loadData();
+  }, [loadData]);
+
+  async function updateKyc(id: string, status: "VERIFIED" | "REJECTED") {
+    const backend = getBackendClient();
+    const { error } = await backend
+      .from("verification_records")
+      .update({ status, reviewed_at: new Date().toISOString() })
+      .eq("id", id);
+    if (!error) {
+      setNotice(`Verificación marcada como ${status}.`);
+      await loadData();
     }
-    loadPublicStats();
-  }, []);
+  }
+
+  async function resolveDispute(id: string) {
+    const backend = getBackendClient();
+    const { error } = await backend
+      .from("disputes")
+      .update({
+        status: "RESOLVED",
+        resolution: "Revisado y resuelto por operación Jober.",
+        resolved_at: new Date().toISOString(),
+      })
+      .eq("id", id);
+    if (!error) {
+      setNotice("Disputa marcada como resuelta.");
+      await loadData();
+    }
+  }
 
   return (
     <div className="min-h-screen flex bg-[var(--bg)] text-[var(--text)]">
@@ -88,6 +177,12 @@ export default function AdminPage() {
           </Link>
         </div>
 
+        {notice && (
+          <div className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-medium text-[var(--accent)]">
+            {notice}
+          </div>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-3">
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
             <p className="text-xs font-semibold uppercase text-[var(--text-muted)]">
@@ -109,16 +204,117 @@ export default function AdminPage() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-sm text-[var(--text-muted)]">
-          {section === "resumen" &&
-            "Resumen conectado en vivo al esquema PostgreSQL con RLS de AWS Amplify Gen 3. Inicia sesión con un usuario de rol ADMIN para administrar colas privadas (KYC, disputas y solicitudes de apoyo)."}
-          {section === "kyc" &&
-            "Cola de verificaciones de identidad (Solicitantes y Jobers). Protegida por política RLS public.is_admin()."}
-          {section === "catalogo" &&
-            "Gestión CRUD de categorías y especialidades. Los conteos superiores se consultan en vivo desde PostgreSQL."}
-          {section === "disputas" &&
-            "Cola de resolución de disputas sobre pagos, calidad o incumplimientos."}
-        </div>
+        {section === "resumen" && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-sm text-[var(--text-muted)]">
+            Resumen conectado en vivo a PostgreSQL + RLS en AWS Amplify Gen 3.{" "}
+            {isAdmin
+              ? `Sesión ADMIN activa · ${kycRows.length} KYC · ${disputeRows.length} disputas.`
+              : "Inicia sesión con un usuario de rol ADMIN para administrar colas privadas (KYC y disputas)."}
+          </div>
+        )}
+
+        {section === "kyc" && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+            <h2 className="font-semibold">Cola de verificaciones KYC</h2>
+            {!isAdmin ? (
+              <p className="text-sm text-[var(--text-muted)]">
+                Protegido por política RLS <code>public.is_admin()</code>.
+              </p>
+            ) : kycRows.length === 0 ? (
+              <p className="text-sm text-[var(--text-muted)]">
+                No hay verificaciones pendientes.
+              </p>
+            ) : (
+              kycRows.map((row) => (
+                <div
+                  key={row.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold">Usuario: {row.user_id}</p>
+                    <p className="text-[var(--text-muted)]">
+                      Estado: {row.status}
+                    </p>
+                  </div>
+                  {row.status === "PENDING_REVIEW" && (
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => updateKyc(row.id, "VERIFIED")}
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        Aprobar
+                      </button>
+                      <button
+                        onClick={() => updateKyc(row.id, "REJECTED")}
+                        className="rounded-lg border border-red-400/50 px-3 py-1.5 font-semibold text-red-600 cursor-pointer"
+                      >
+                        Rechazar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {section === "catalogo" && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+            <h2 className="font-semibold">
+              Especialidades en PostgreSQL ({specialtyRows.length})
+            </h2>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {specialtyRows.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <span className="font-medium">{s.name}</span>
+                  <span className="text-[var(--accent)] font-semibold">
+                    {s.is_active ? "Activa" : "Inactiva"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {section === "disputas" && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+            <h2 className="font-semibold">Cola de disputas</h2>
+            {!isAdmin ? (
+              <p className="text-sm text-[var(--text-muted)]">
+                Protegido por política RLS <code>public.is_admin()</code>.
+              </p>
+            ) : disputeRows.length === 0 ? (
+              <p className="text-sm text-[var(--text-muted)]">
+                Sin disputas abiertas.
+              </p>
+            ) : (
+              disputeRows.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 text-xs"
+                >
+                  <div>
+                    <p className="font-semibold">{d.reason}</p>
+                    <p className="text-[var(--text-muted)]">
+                      {d.details} · Estado: {d.status}
+                    </p>
+                  </div>
+                  {d.status !== "RESOLVED" && (
+                    <button
+                      onClick={() => resolveDispute(d.id)}
+                      className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                    >
+                      Resolver disputa
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
       </main>
     </div>
   );
