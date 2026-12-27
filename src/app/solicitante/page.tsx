@@ -752,15 +752,18 @@ export default function SolicitantePage() {
                   llegar el Jober.
                 </p>
               </div>
-              <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-4">
-                <p className="text-xs font-bold uppercase text-[var(--text-muted)]">
-                  Próximamente · Jober Insumos
+              <Link
+                href="/insumos"
+                className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 hover:border-[var(--accent)] transition-colors block"
+              >
+                <p className="text-xs font-bold uppercase text-[var(--accent)]">
+                  Nuevo · Jober Insumos →
                 </p>
                 <p className="mt-1 text-xs text-[var(--text-muted)] leading-relaxed">
-                  Buscador de tlapalerías, casas eléctricas y refacciones por
-                  producto (manguera de gas, conexiones, SSD usados y más).
+                  Busca tlapalerías, eléctricas y refacciones por producto
+                  (manguera de gas, tapas, SSD usados y más).
                 </p>
-              </div>
+              </Link>
             </section>
           </div>
         )}

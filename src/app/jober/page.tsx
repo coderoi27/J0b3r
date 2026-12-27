@@ -53,6 +53,11 @@ interface JoberBadgeRow {
   progress: number;
 }
 
+interface SpecialtyOption {
+  id: string;
+  name: string;
+}
+
 export default function JoberPage() {
   const router = useRouter();
   const [tab, setTab] = useState<"radar" | "trabajos" | "crecimiento" | "perfil">(
@@ -67,6 +72,9 @@ export default function JoberPage() {
   >({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
   const [myBadges, setMyBadges] = useState<JoberBadgeRow[]>([]);
+  const [allSpecialties, setAllSpecialties] = useState<SpecialtyOption[]>([]);
+  const [mySpecialtyIds, setMySpecialtyIds] = useState<string[]>([]);
+  const [showAllSpecialties, setShowAllSpecialties] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [quoteFor, setQuoteFor] = useState<string | null>(null);
   const [price, setPrice] = useState("450");
@@ -109,7 +117,7 @@ export default function JoberPage() {
       setJober(joberRow);
       setUserId(session.user.id);
 
-      const [{ data: openReqs }, { data: myReqs }, { data: badges }] =
+      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }] =
         await Promise.all([
           backend
             .from("service_requests")
@@ -129,9 +137,24 @@ export default function JoberPage() {
             .from("jober_badges")
             .select("badge_code, status, progress")
             .eq("jober_id", joberRow.id),
+          backend
+            .from("service_specialties")
+            .select("id, name")
+            .eq("is_active", true)
+            .order("name"),
+          backend
+            .from("jober_specialties")
+            .select("specialty_id")
+            .eq("jober_id", joberRow.id),
         ]);
 
       setMyBadges((badges ?? []) as JoberBadgeRow[]);
+      setAllSpecialties((specs ?? []) as SpecialtyOption[]);
+      setMySpecialtyIds(
+        ((mySpecs ?? []) as { specialty_id: string }[]).map(
+          (s) => s.specialty_id,
+        ),
+      );
 
       setRadar((openReqs ?? []) as RequestRow[]);
       const myList = (myReqs ?? []) as RequestRow[];
@@ -175,6 +198,34 @@ export default function JoberPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  async function toggleSpecialty(specialtyId: string) {
+    if (!jober) return;
+    setError(null);
+    const backend = getBackendClient();
+    const hasIt = mySpecialtyIds.includes(specialtyId);
+    if (hasIt) {
+      const { error: delErr } = await backend
+        .from("jober_specialties")
+        .delete()
+        .eq("jober_id", jober.id)
+        .eq("specialty_id", specialtyId);
+      if (!delErr) {
+        setMySpecialtyIds((prev) => prev.filter((id) => id !== specialtyId));
+      } else {
+        setError(delErr.message);
+      }
+    } else {
+      const { error: insErr } = await backend
+        .from("jober_specialties")
+        .insert({ jober_id: jober.id, specialty_id: specialtyId });
+      if (!insErr) {
+        setMySpecialtyIds((prev) => [...prev, specialtyId]);
+      } else {
+        setError(insErr.message);
+      }
+    }
+  }
 
   async function toggleAvailability() {
     if (!jober) return;
@@ -350,19 +401,49 @@ export default function JoberPage() {
           </div>
         )}
 
-        {tab === "radar" && (
+        {tab === "radar" && (() => {
+          const visibleRadar =
+            mySpecialtyIds.length === 0 || showAllSpecialties
+              ? radar
+              : radar.filter((r) => mySpecialtyIds.includes(r.specialty_id));
+          return (
           <div className="space-y-3">
-            <h1 className="text-xl font-bold">Radar de oportunidades</h1>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-xl font-bold">Radar de oportunidades</h1>
+              {mySpecialtyIds.length > 0 && (
+                <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showAllSpecialties}
+                    onChange={(e) => setShowAllSpecialties(e.target.checked)}
+                  />
+                  Ver otras especialidades
+                </label>
+              )}
+            </div>
+            {mySpecialtyIds.length === 0 && (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+                Aún no has elegido tus especialidades. Ve a{" "}
+                <button
+                  type="button"
+                  onClick={() => setTab("perfil")}
+                  className="font-semibold underline cursor-pointer"
+                >
+                  Perfil
+                </button>{" "}
+                para seleccionar tu oficio y ver solo solicitudes relevantes.
+              </div>
+            )}
             <p className="text-xs text-[var(--text-muted)]">
               Solo mostramos la zona aproximada. La dirección exacta se libera
               al aceptar tu propuesta.
             </p>
-            {radar.length === 0 ? (
+            {visibleRadar.length === 0 ? (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--text-muted)]">
-                No hay solicitudes abiertas por ahora.
+                No hay solicitudes abiertas para tus especialidades por ahora.
               </div>
             ) : (
-              radar.map((req) => (
+              visibleRadar.map((req) => (
                 <div
                   key={req.id}
                   className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
@@ -430,7 +511,8 @@ export default function JoberPage() {
               ))
             )}
           </div>
-        )}
+          );
+        })()}
 
         {tab === "trabajos" && (
           <div className="space-y-3">
@@ -621,6 +703,37 @@ export default function JoberPage() {
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold">
+                  Mis especialidades ({mySpecialtyIds.length})
+                </h2>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Tu Radar mostrará únicamente solicitudes de los oficios que
+                  selecciones aquí.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {allSpecialties.map((sp) => {
+                  const selected = mySpecialtyIds.includes(sp.id);
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => toggleSpecialty(sp.id)}
+                      className={`rounded-full border px-3 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                        selected
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {selected ? "✓ " : ""}
+                      {sp.name}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             {userId && <KycCard userId={userId} />}

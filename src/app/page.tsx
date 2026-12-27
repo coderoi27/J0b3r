@@ -19,6 +19,12 @@ export default function HomePage() {
               Catálogo
             </Link>
             <Link
+              href="/insumos"
+              className="text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+            >
+              Insumos
+            </Link>
+            <Link
               href="/#como-funciona"
               className="hidden sm:inline text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
             >
