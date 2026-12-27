@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
+import { StoresMap } from "@/components/StoresMap";
 import { getBackendClient } from "@/lib/backend";
 
 interface ProductCategory {
@@ -31,8 +32,12 @@ interface StoreRow {
   city: string;
   phone: string | null;
   hours_text: string;
+  lat: number | null;
+  lng: number | null;
   avg_rating: number;
   rating_count: number;
+  source?: string;
+  is_claimed?: boolean;
 }
 
 interface StoreProductRow {
@@ -66,6 +71,7 @@ const QUICK_SEARCHES = [
 
 export default function InsumosPage() {
   const [mode, setMode] = useState<"productos" | "tiendas">("productos");
+  const [viewMode, setViewMode] = useState<"lista" | "mapa">("lista");
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
   const [conditionFilter, setConditionFilter] = useState<
@@ -75,46 +81,68 @@ export default function InsumosPage() {
   const [globalProducts, setGlobalProducts] = useState<GlobalProduct[]>([]);
   const [stores, setStores] = useState<StoreRow[]>([]);
   const [storeProducts, setStoreProducts] = useState<StoreProductRow[]>([]);
+  const [userId, setUserId] = useState<string | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const [claimFor, setClaimFor] = useState<string | null>(null);
+  const [claimProof, setClaimProof] = useState("");
+  const [reviewFor, setReviewFor] = useState<string | null>(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    async function load() {
-      try {
-        const backend = getBackendClient();
-        const [catsRes, gpRes, storesRes, spRes] = await Promise.all([
-          backend
-            .from("global_product_categories")
-            .select("id, slug, name")
-            .order("sort_order"),
-          backend
-            .from("global_products")
-            .select("id, category_id, slug, name, keywords, description")
-            .order("name"),
-          backend
-            .from("stores")
-            .select(
-              "id, name, store_type, description, address, colonia, alcaldia, city, phone, hours_text, avg_rating, rating_count",
-            )
-            .order("name"),
-          backend
-            .from("store_products")
-            .select(
-              "id, store_id, global_product_id, category_id, name, condition, price, stock_qty",
-            )
-            .eq("is_available", true)
-            .order("price"),
-        ]);
+  const load = useCallback(async () => {
+    try {
+      const backend = getBackendClient();
+      const [catsRes, gpRes, storesRes, spRes, sessionRes] = await Promise.all([
+        backend
+          .from("global_product_categories")
+          .select("id, slug, name")
+          .order("sort_order"),
+        backend
+          .from("global_products")
+          .select("id, category_id, slug, name, keywords, description")
+          .order("name"),
+        backend
+          .from("stores")
+          .select(
+            "id, name, store_type, description, address, colonia, alcaldia, city, phone, hours_text, lat, lng, avg_rating, rating_count, source, is_claimed",
+          )
+          .order("name"),
+        backend
+          .from("store_products")
+          .select(
+            "id, store_id, global_product_id, category_id, name, condition, price, stock_qty",
+          )
+          .eq("is_available", true)
+          .order("price"),
+        backend.auth.getSession(),
+      ]);
 
-        setCategories((catsRes.data ?? []) as ProductCategory[]);
-        setGlobalProducts((gpRes.data ?? []) as GlobalProduct[]);
-        setStores((storesRes.data ?? []) as StoreRow[]);
-        setStoreProducts((spRes.data ?? []) as StoreProductRow[]);
-      } finally {
-        setLoading(false);
+      setCategories((catsRes.data ?? []) as ProductCategory[]);
+      setGlobalProducts((gpRes.data ?? []) as GlobalProduct[]);
+      setStores((storesRes.data ?? []) as StoreRow[]);
+      setStoreProducts((spRes.data ?? []) as StoreProductRow[]);
+
+      const uid = sessionRes.data?.session?.user?.id ?? null;
+      setUserId(uid);
+      if (uid) {
+        const { data: favs } = await backend
+          .from("favorite_stores")
+          .select("store_id")
+          .eq("user_id", uid);
+        setFavoriteIds(
+          ((favs ?? []) as { store_id: string }[]).map((f) => f.store_id),
+        );
       }
+    } finally {
+      setLoading(false);
     }
-    load();
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const storeById = useMemo(() => {
     const map: Record<string, StoreRow> = {};
@@ -171,6 +199,80 @@ export default function InsumosPage() {
     });
   }, [stores, query]);
 
+  // Para el mapa: si estamos en modo producto, mostrar pins de tiendas que sí venden las ofertas filtradas.
+  const mapStores = useMemo(() => {
+    if (mode === "tiendas") return filteredStores;
+    const ids = new Set(filteredOffers.map((sp) => sp.store_id));
+    return stores.filter((s) => ids.has(s.id));
+  }, [mode, filteredStores, filteredOffers, stores]);
+
+  async function toggleFavorite(storeId: string) {
+    if (!userId) {
+      setNotice("Inicia sesión para guardar tiendas favoritas.");
+      return;
+    }
+    const backend = getBackendClient();
+    const isFav = favoriteIds.includes(storeId);
+    if (isFav) {
+      await backend
+        .from("favorite_stores")
+        .delete()
+        .eq("user_id", userId)
+        .eq("store_id", storeId);
+      setFavoriteIds((prev) => prev.filter((id) => id !== storeId));
+    } else {
+      await backend
+        .from("favorite_stores")
+        .insert({ user_id: userId, store_id: storeId });
+      setFavoriteIds((prev) => [...prev, storeId]);
+    }
+  }
+
+  async function submitClaim(e: React.FormEvent, storeId: string) {
+    e.preventDefault();
+    if (!userId) {
+      setNotice("Inicia sesión para reclamar una tienda.");
+      return;
+    }
+    const backend = getBackendClient();
+    const { error } = await backend.from("store_claim_requests").insert({
+      store_id: storeId,
+      requester_id: userId,
+      business_proof: claimProof.trim(),
+      status: "PENDING",
+    });
+    if (error) {
+      setNotice(`Error: ${error.message}`);
+      return;
+    }
+    setClaimFor(null);
+    setClaimProof("");
+    setNotice("Solicitud de reclamación enviada. Admin la revisará pronto.");
+  }
+
+  async function submitStoreReview(e: React.FormEvent, storeId: string) {
+    e.preventDefault();
+    if (!userId) {
+      setNotice("Inicia sesión para reseñar una tienda.");
+      return;
+    }
+    const backend = getBackendClient();
+    const { error } = await backend.from("store_reviews").insert({
+      store_id: storeId,
+      author_id: userId,
+      rating: reviewRating,
+      comment: reviewComment.trim(),
+    });
+    if (error) {
+      setNotice(`Error: ${error.message}`);
+      return;
+    }
+    setReviewFor(null);
+    setReviewComment("");
+    setNotice("¡Gracias! Tu reseña de tienda fue guardada.");
+    await load();
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg)] text-[var(--text)]">
       <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur">
@@ -199,13 +301,47 @@ export default function InsumosPage() {
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 space-y-6">
         <section className="space-y-3">
-          <h1 className="text-3xl font-bold tracking-tight">
-            Buscador de tiendas y refacciones
-          </h1>
-          <p className="max-w-2xl text-sm text-[var(--text-muted)]">
-            Encuentra rápido qué tlapalería, eléctrica o tienda cercana vende la
-            pieza que necesitas — nueva o de segunda mano — antes de dar vueltas.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight">
+                Tiendas y refacciones cerca de ti
+              </h1>
+              <p className="max-w-2xl text-sm text-[var(--text-muted)] mt-1">
+                Encuentra qué tlapalería, eléctrica o tienda vende la pieza que
+                necesitas — nueva o de segunda mano — en lista o mapa.
+              </p>
+            </div>
+            <div className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode("lista")}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                  viewMode === "lista"
+                    ? "bg-[var(--accent)] text-white"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                Lista
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("mapa")}
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+                  viewMode === "mapa"
+                    ? "bg-[var(--accent)] text-white"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                Mapa ({mapStores.length})
+              </button>
+            </div>
+          </div>
+
+          {notice && (
+            <div className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-4 py-2 text-xs font-medium text-[var(--accent)]">
+              {notice}
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row gap-2.5">
             <input
@@ -291,6 +427,8 @@ export default function InsumosPage() {
           <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-10 text-center text-sm text-[var(--text-muted)]">
             Cargando catálogo global de productos y tiendas...
           </div>
+        ) : viewMode === "mapa" ? (
+          <StoresMap stores={mapStores} />
         ) : mode === "productos" ? (
           <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {filteredOffers.length === 0 ? (
@@ -327,7 +465,6 @@ export default function InsumosPage() {
                         Stock disponible: <strong>{sp.stock_qty}</strong> pza(s)
                       </p>
                     </div>
-
                     {st && (
                       <div className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs space-y-0.5">
                         <p className="font-semibold">{st.name}</p>
@@ -351,21 +488,43 @@ export default function InsumosPage() {
               const count = storeProducts.filter(
                 (sp) => sp.store_id === st.id,
               ).length;
+              const isFav = favoriteIds.includes(st.id);
               return (
                 <div
                   key={st.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2"
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-[11px] font-semibold text-[var(--accent)]">
-                        {STORE_TYPE_LABELS[st.store_type] ?? st.store_type}
-                      </span>
-                      <h2 className="text-base font-bold">{st.name}</h2>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--accent)]">
+                          {STORE_TYPE_LABELS[st.store_type] ?? st.store_type}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            st.is_claimed
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "bg-[var(--surface-muted)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {st.is_claimed ? "Verificada" : "No reclamada"}
+                        </span>
+                      </div>
+                      <h2 className="text-base font-bold mt-0.5">{st.name}</h2>
                     </div>
-                    <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold">
-                      ★ {Number(st.avg_rating).toFixed(1)} ({st.rating_count})
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleFavorite(st.id)}
+                        className="text-sm cursor-pointer"
+                        title="Guardar en favoritos"
+                      >
+                        {isFav ? "♥" : "♡"}
+                      </button>
+                      <span className="rounded-md bg-[var(--surface-muted)] px-2 py-0.5 text-xs font-semibold">
+                        ★ {Number(st.avg_rating).toFixed(1)} ({st.rating_count})
+                      </span>
+                    </div>
                   </div>
                   <p className="text-xs text-[var(--text-muted)]">
                     {st.description}
@@ -373,12 +532,96 @@ export default function InsumosPage() {
                   <p className="text-xs">
                     {st.address}, {st.colonia}, {st.alcaldia}
                   </p>
-                  <div className="flex items-center justify-between pt-2 border-t border-[var(--border)] text-[11px] text-[var(--text-muted)]">
-                    <span>{st.hours_text}</span>
-                    <span className="font-semibold text-[var(--accent)]">
-                      {count} producto(s) en vitrina
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border)] text-[11px]">
+                    <span className="text-[var(--text-muted)]">
+                      {st.hours_text} · <strong>{count}</strong> producto(s)
                     </span>
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReviewFor(reviewFor === st.id ? null : st.id)
+                        }
+                        className="font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                      >
+                        Reseñar
+                      </button>
+                      {!st.is_claimed && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setClaimFor(claimFor === st.id ? null : st.id)
+                          }
+                          className="font-semibold text-[var(--text)] hover:underline cursor-pointer"
+                        >
+                          Reclamar tienda
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {reviewFor === st.id && (
+                    <form
+                      onSubmit={(e) => submitStoreReview(e, st.id)}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold">Calificar tienda</span>
+                        <div className="flex gap-1">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setReviewRating(n)}
+                              className={`cursor-pointer ${
+                                n <= reviewRating
+                                  ? "text-amber-500"
+                                  : "text-[var(--border)]"
+                              }`}
+                            >
+                              ★
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        value={reviewComment}
+                        onChange={(e) => setReviewComment(e.target.value)}
+                        placeholder="¿Qué tal atención y surtido?"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1 font-semibold text-white cursor-pointer"
+                      >
+                        Enviar reseña
+                      </button>
+                    </form>
+                  )}
+
+                  {claimFor === st.id && (
+                    <form
+                      onSubmit={(e) => submitClaim(e, st.id)}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2 text-xs"
+                    >
+                      <p className="font-semibold">
+                        ¿Eres dueño de {st.name}?
+                      </p>
+                      <input
+                        required
+                        value={claimProof}
+                        onChange={(e) => setClaimProof(e.target.value)}
+                        placeholder="Teléfono del negocio o comprobante/referencia"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1 font-semibold text-white cursor-pointer"
+                      >
+                        Enviar solicitud de reclamo
+                      </button>
+                    </form>
+                  )}
                 </div>
               );
             })}

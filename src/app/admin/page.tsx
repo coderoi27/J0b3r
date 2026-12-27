@@ -34,6 +34,31 @@ interface SpecialtyRow {
   is_active: boolean;
 }
 
+interface StoreAdminRow {
+  id: string;
+  name: string;
+  store_type: string;
+  colonia: string;
+  alcaldia: string;
+  source: string;
+  is_claimed: boolean;
+}
+
+interface ClaimAdminRow {
+  id: string;
+  store_id: string;
+  requester_id: string;
+  business_proof: string;
+  status: string;
+}
+
+interface ProductCatAdminRow {
+  id: string;
+  name: string;
+  slug: string;
+  is_active: boolean;
+}
+
 type AuthState =
   | "loading"
   | "bootstrap"
@@ -45,7 +70,7 @@ export default function AdminPage() {
   const router = useRouter();
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [section, setSection] = useState<
-    "resumen" | "kyc" | "catalogo" | "disputas"
+    "resumen" | "kyc" | "catalogo" | "tiendas" | "productos" | "disputas"
   >("resumen");
   const [counts, setCounts] = useState({
     categories: 0,
@@ -56,6 +81,15 @@ export default function AdminPage() {
   const [disputeRows, setDisputeRows] = useState<DisputeRow[]>([]);
   const [specialtyRows, setSpecialtyRows] = useState<SpecialtyRow[]>([]);
   const [categoryRows, setCategoryRows] = useState<CategoryRow[]>([]);
+  const [storeRows, setStoreRows] = useState<StoreAdminRow[]>([]);
+  const [claimRows, setClaimRows] = useState<ClaimAdminRow[]>([]);
+  const [prodCatRows, setProdCatRows] = useState<ProductCatAdminRow[]>([]);
+  const [newStoreName, setNewStoreName] = useState("");
+  const [newStoreType, setNewStoreType] = useState("TLAPALERIA");
+  const [newStoreAddr, setNewStoreAddr] = useState("");
+  const [newStoreColonia, setNewStoreColonia] = useState("Guadalupe Tepeyac");
+  const [newStoreAlcaldia, setNewStoreAlcaldia] = useState("Gustavo A. Madero");
+  const [newProdCatName, setNewProdCatName] = useState("");
   const [newSpecName, setNewSpecName] = useState("");
   const [newSpecCatId, setNewSpecCatId] = useState("");
   const [adminName, setAdminName] = useState("");
@@ -92,7 +126,7 @@ export default function AdminPage() {
 
       setAuthState("admin");
 
-      const [cats, specs, badges, specList, catList, kyc, disp] =
+      const [cats, specs, badges, specList, catList, kyc, disp, storesRes, claimsRes, pCatsRes] =
         await Promise.all([
           backend
             .from("service_categories")
@@ -119,6 +153,18 @@ export default function AdminPage() {
             .from("disputes")
             .select("id, request_id, reason, details, status, created_at")
             .order("created_at", { ascending: false }),
+          backend
+            .from("stores")
+            .select("id, name, store_type, colonia, alcaldia, source, is_claimed")
+            .order("name"),
+          backend
+            .from("store_claim_requests")
+            .select("id, store_id, requester_id, business_proof, status")
+            .order("created_at", { ascending: false }),
+          backend
+            .from("global_product_categories")
+            .select("id, name, slug, is_active")
+            .order("sort_order"),
         ]);
 
       setCounts({
@@ -134,6 +180,9 @@ export default function AdminPage() {
       }
       setKycRows((kyc.data ?? []) as KycRow[]);
       setDisputeRows((disp.data ?? []) as DisputeRow[]);
+      setStoreRows((storesRes.data ?? []) as StoreAdminRow[]);
+      setClaimRows((claimsRes.data ?? []) as ClaimAdminRow[]);
+      setProdCatRows((pCatsRes.data ?? []) as ProductCatAdminRow[]);
     } catch {
       setAuthState("unauthenticated");
     }
@@ -189,6 +238,66 @@ export default function AdminPage() {
       .eq("id", row.id);
     if (!error) {
       await loadData();
+    }
+  }
+
+  async function handleAddStore(e: React.FormEvent) {
+    e.preventDefault();
+    const backend = getBackendClient();
+    const { error } = await backend.from("stores").insert({
+      name: newStoreName.trim(),
+      store_type: newStoreType,
+      address: newStoreAddr.trim(),
+      colonia: newStoreColonia.trim(),
+      alcaldia: newStoreAlcaldia.trim(),
+      source: "MANUAL",
+      is_claimed: false,
+      is_active: true,
+    });
+    if (!error) {
+      setNewStoreName("");
+      setNewStoreAddr("");
+      setNotice("Tienda agregada correctamente.");
+      await loadData();
+    } else {
+      setNotice(`Error: ${error.message}`);
+    }
+  }
+
+  async function handleApproveClaim(claim: ClaimAdminRow) {
+    const backend = getBackendClient();
+    await backend
+      .from("store_claim_requests")
+      .update({ status: "APPROVED", reviewed_at: new Date().toISOString() })
+      .eq("id", claim.id);
+    await backend
+      .from("stores")
+      .update({ is_claimed: true, owner_id: claim.requester_id })
+      .eq("id", claim.store_id);
+    setNotice("Reclamación aprobada. La tienda ahora está verificada.");
+    await loadData();
+  }
+
+  async function handleAddProductCat(e: React.FormEvent) {
+    e.preventDefault();
+    const name = newProdCatName.trim();
+    if (!name) return;
+    const slug = name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/(^-|-$)/g, "");
+    const backend = getBackendClient();
+    const { error } = await backend
+      .from("global_product_categories")
+      .insert({ name, slug, is_active: true });
+    if (!error) {
+      setNewProdCatName("");
+      setNotice(`Categoría de producto "${name}" creada.`);
+      await loadData();
+    } else {
+      setNotice(`Error: ${error.message}`);
     }
   }
 
@@ -409,7 +518,9 @@ export default function AdminPage() {
             [
               ["resumen", "Resumen"],
               ["kyc", "Verificaciones KYC"],
-              ["catalogo", "Catálogo dinámico"],
+              ["catalogo", "Servicios"],
+              ["tiendas", "Tiendas y reclamos"],
+              ["productos", "Cat. de productos"],
               ["disputas", "Disputas"],
             ] as const
           ).map(([id, label]) => (
@@ -577,6 +688,154 @@ export default function AdminPage() {
                   >
                     {s.is_active ? "Activa" : "Inactiva"}
                   </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {section === "tiendas" && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
+              <h2 className="font-semibold">Alta manual de tienda</h2>
+              <form
+                onSubmit={handleAddStore}
+                className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3"
+              >
+                <input
+                  required
+                  value={newStoreName}
+                  onChange={(e) => setNewStoreName(e.target.value)}
+                  placeholder="Nombre (ej. Tlapalería La Palma)"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                />
+                <select
+                  value={newStoreType}
+                  onChange={(e) => setNewStoreType(e.target.value)}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <option value="TLAPALERIA">Tlapalería</option>
+                  <option value="ELECTRICA">Eléctrica</option>
+                  <option value="CONSTRUCCION">Construcción</option>
+                  <option value="COMPUTO_PARTES">Cómputo y partes</option>
+                  <option value="FERRETERIA">Ferretería</option>
+                  <option value="OTRO">Refacciones / Otro</option>
+                </select>
+                <input
+                  required
+                  value={newStoreAddr}
+                  onChange={(e) => setNewStoreAddr(e.target.value)}
+                  placeholder="Dirección"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                />
+                <input
+                  required
+                  value={newStoreColonia}
+                  onChange={(e) => setNewStoreColonia(e.target.value)}
+                  placeholder="Colonia"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                />
+                <input
+                  required
+                  value={newStoreAlcaldia}
+                  onChange={(e) => setNewStoreAlcaldia(e.target.value)}
+                  placeholder="Alcaldía"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  + Crear tienda
+                </button>
+              </form>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
+              <h2 className="font-semibold">
+                Tiendas registradas ({storeRows.length})
+              </h2>
+              {storeRows.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <span>
+                    <strong>{s.name}</strong> · {s.colonia}, {s.alcaldia} (
+                    {s.source})
+                  </span>
+                  <span className="font-semibold text-[var(--accent)]">
+                    {s.is_claimed ? "Verificada" : "No reclamada"}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-2">
+              <h2 className="font-semibold">
+                Solicitudes de reclamación ({claimRows.length})
+              </h2>
+              {claimRows.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Sin solicitudes pendientes.
+                </p>
+              ) : (
+                claimRows.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                  >
+                    <span>
+                      Prueba: {c.business_proof} · Estado: {c.status}
+                    </span>
+                    {c.status === "PENDING" && (
+                      <button
+                        onClick={() => handleApproveClaim(c)}
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1 font-semibold text-white cursor-pointer"
+                      >
+                        Aprobar reclamo
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {section === "productos" && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
+            <h2 className="font-semibold">
+              Categorías globales de productos ({prodCatRows.length})
+            </h2>
+            <form
+              onSubmit={handleAddProductCat}
+              className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
+            >
+              <input
+                required
+                value={newProdCatName}
+                onChange={(e) => setNewProdCatName(e.target.value)}
+                placeholder="Nueva categoría (ej. Pintura e Impermeabilizantes)"
+                className="flex-1 min-w-52 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                + Agregar categoría
+              </button>
+            </form>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {prodCatRows.map((pc) => (
+                <div
+                  key={pc.id}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs"
+                >
+                  <span className="font-medium">{pc.name}</span>
+                  <span className="font-semibold text-[var(--accent)]">
+                    {pc.is_active ? "Activa" : "Inactiva"}
+                  </span>
                 </div>
               ))}
             </div>
