@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
+import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
   SEVERITY_LABELS,
@@ -951,6 +952,23 @@ export default function SolicitantePage() {
                         · Dirección protegida: {priv.exact_address}
                       </div>
                     )}
+                    {(req.status === "PENDING_PAYMENT" ||
+                      req.status === "COMPLETED") &&
+                      userId &&
+                      req.assigned_jober_id &&
+                      joberUserIds[req.assigned_jober_id] && (
+                        <PaymentReceiptBox
+                          requestId={req.id}
+                          role="REQUESTER"
+                          payerId={userId}
+                          payeeId={joberUserIds[req.assigned_jober_id]}
+                          defaultAmount={
+                            reqProps.find((p) => p.status === "ACCEPTED")
+                              ?.proposed_price ?? 0
+                          }
+                        />
+                      )}
+
                     {req.status === "PENDING_PAYMENT" && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
                         <p className="text-xs font-medium">

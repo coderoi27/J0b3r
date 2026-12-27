@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
+import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
   SEVERITY_LABELS,
@@ -496,6 +497,17 @@ export default function JoberPage() {
                         </button>
                       </div>
                     )}
+                    {(req.status === "PENDING_PAYMENT" ||
+                      req.status === "COMPLETED") &&
+                      userId && (
+                        <PaymentReceiptBox
+                          requestId={req.id}
+                          role="JOBER"
+                          payerId={req.requester_id}
+                          payeeId={userId}
+                        />
+                      )}
+
                     {req.status === "COMPLETED" && userId && (
                       <div className="pt-2">
                         <ReviewBox

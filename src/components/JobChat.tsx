@@ -43,9 +43,14 @@ export function JobChat({ requestId, currentUserId }: JobChatProps) {
   }, [requestId]);
 
   useEffect(() => {
-    if (open) {
-      loadMessages();
-    }
+    if (!open) return;
+    loadMessages();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadMessages();
+      }
+    }, 4000);
+    return () => clearInterval(timer);
   }, [open, loadMessages]);
 
   async function handleSend(e: React.FormEvent) {
