@@ -281,7 +281,7 @@ export function PaymentReceiptBox({
   if (role !== "REQUESTER") {
     return (
       <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-2 text-xs text-[var(--text-muted)]">
-        Aún no hay comprobante de pago enviado por el Solicitante.
+        Aún no hay comprobante de pago enviado por el Cliente.
       </div>
     );
   }

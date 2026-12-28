@@ -11,7 +11,7 @@ const figtree = Figtree({
 export const metadata: Metadata = {
   title: "Jober — Oficios y servicios confiables cerca de ti",
   description:
-    "Conectamos en México a Solicitantes con Jobers verificados en tu colonia: plomería, electricidad, tecnología, eventos y más.",
+    "Conectamos en México a Clientes con Jobers verificados en tu colonia: plomería, electricidad, tecnología, eventos y más.",
   icons: {
     icon: "/brand/jober-isotipo.svg",
     apple: "/brand/jober-icono-pwa-512.png",

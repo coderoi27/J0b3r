@@ -93,7 +93,7 @@ export default function LoginPage() {
         <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8">
           <h1 className="text-2xl font-bold tracking-tight">Iniciar sesión</h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            Entra como Solicitante, Jober o Administrador.
+            Entra como Cliente, Jober o Administrador.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">

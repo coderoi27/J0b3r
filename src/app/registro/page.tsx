@@ -137,7 +137,7 @@ function RegistroForm() {
               : "border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-muted)]"
           }`}
         >
-          <p className="text-sm font-semibold">Soy Solicitante</p>
+          <p className="text-sm font-semibold">Soy Cliente</p>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
             Necesito ayuda o una reparación
           </p>
@@ -276,7 +276,7 @@ function RegistroForm() {
             ? "Creando cuenta..."
             : role === "JOBER"
               ? "Registrarme como Jober"
-              : "Registrarme como Solicitante"}
+              : "Registrarme como Cliente"}
         </button>
       </form>
 

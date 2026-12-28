@@ -109,7 +109,7 @@ export function ReviewBox({
         <p className="text-xs font-semibold">
           {direction === "REQUESTER_TO_JOBER"
             ? "Califica al Jober (reseña ciega)"
-            : "Califica al Solicitante (reseña ciega)"}
+            : "Califica al Cliente (reseña ciega)"}
         </p>
         <div className="flex gap-1">
           {[1, 2, 3, 4, 5].map((star) => (

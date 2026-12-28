@@ -286,7 +286,7 @@ export default function InsumosPage() {
           </div>
           <nav className="flex items-center gap-4 text-xs sm:text-sm font-medium">
             <Link href="/solicitante" className="text-[var(--text-muted)] hover:text-[var(--text)]">
-              Solicitante
+              Cliente
             </Link>
             <Link href="/catalogo" className="text-[var(--text-muted)] hover:text-[var(--text)]">
               Servicios

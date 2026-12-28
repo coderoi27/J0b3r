@@ -66,7 +66,7 @@ export default function HomePage() {
             <p className="mt-5 text-base sm:text-lg text-[var(--text-muted)] leading-relaxed max-w-2xl">
               Jober conecta en tiempo real a{" "}
               <strong className="font-semibold text-[var(--text)]">
-                Solicitantes
+                Clientes
               </strong>{" "}
               con{" "}
               <strong className="font-semibold text-[var(--text)]">
@@ -143,7 +143,7 @@ export default function HomePage() {
             </h2>
             <p className="mt-2 text-sm sm:text-base text-[var(--text-muted)]">
               Un flujo claro y seguro de principio a fin, tanto para
-              Solicitantes como para Jobers.
+              Clientes como para Jobers.
             </p>
             <div className="mt-8 grid gap-5 sm:grid-cols-3">
               {[

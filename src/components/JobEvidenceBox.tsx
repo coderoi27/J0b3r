@@ -101,7 +101,7 @@ export function JobEvidenceBox({
     return (
       <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-xs space-y-2">
         <p className="font-semibold text-[var(--accent)]">
-          ✓ Evidencia guardada en tu portafolio (sin datos del Solicitante)
+          ✓ Evidencia guardada en tu portafolio (sin datos del Cliente)
         </p>
         {evidence.summary && (
           <p className="text-[var(--text-muted)]">{evidence.summary}</p>
