@@ -14,12 +14,15 @@ import {
   PRIVATE_DETAIL_COLUMNS,
   type PrivateDetail,
 } from "@/components/JobAddress";
+import { JoberAreas } from "@/components/JoberAreas";
 import { JobChat } from "@/components/JobChat";
 import { JobEvidenceBox } from "@/components/JobEvidenceBox";
 import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
+import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
+import { loadServiceAreas, type ServiceArea } from "@/lib/areas";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
@@ -79,7 +82,8 @@ export default function JoberPage() {
   const [myBadges, setMyBadges] = useState<JoberBadgeRow[]>([]);
   const [allSpecialties, setAllSpecialties] = useState<SpecialtyOption[]>([]);
   const [mySpecialtyIds, setMySpecialtyIds] = useState<string[]>([]);
-  const [showAllSpecialties, setShowAllSpecialties] = useState(false);
+  const [allAreas, setAllAreas] = useState<ServiceArea[]>([]);
+  const [myAreaIds, setMyAreaIds] = useState<string[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [quoteFor, setQuoteFor] = useState<string | null>(null);
   const [price, setPrice] = useState("450");
@@ -122,7 +126,7 @@ export default function JoberPage() {
       setJober(joberRow);
       setUserId(session.user.id);
 
-      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }] =
+      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }, areas, { data: myAreas }] =
         await Promise.all([
           backend
             .from("service_requests")
@@ -151,6 +155,11 @@ export default function JoberPage() {
             .from("jober_specialties")
             .select("specialty_id")
             .eq("jober_id", joberRow.id),
+          loadServiceAreas(),
+          backend
+            .from("jober_service_areas")
+            .select("service_area_id")
+            .eq("jober_id", joberRow.id),
         ]);
 
       setMyBadges((badges ?? []) as JoberBadgeRow[]);
@@ -161,6 +170,14 @@ export default function JoberPage() {
         ),
       );
 
+      setAllAreas(areas);
+      setMyAreaIds(
+        ((myAreas ?? []) as { service_area_id: string }[]).map(
+          (a) => a.service_area_id,
+        ),
+      );
+
+      // La base solo entrega las solicitudes de sus especialidades y zonas.
       setRadar((openReqs ?? []) as RequestRow[]);
       const myList = (myReqs ?? []) as RequestRow[];
       setAssigned(myList);
@@ -217,6 +234,7 @@ export default function JoberPage() {
         .eq("specialty_id", specialtyId);
       if (!delErr) {
         setMySpecialtyIds((prev) => prev.filter((id) => id !== specialtyId));
+        await loadData();
       } else {
         setError(delErr.message);
       }
@@ -226,6 +244,7 @@ export default function JoberPage() {
         .insert({ jober_id: jober.id, specialty_id: specialtyId });
       if (!insErr) {
         setMySpecialtyIds((prev) => [...prev, specialtyId]);
+        await loadData();
       } else {
         setError(insErr.message);
       }
@@ -371,12 +390,20 @@ export default function JoberPage() {
               Jober
             </span>
           </div>
-          <button
-            onClick={handleSignOut}
-            className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-          >
-            Cerrar sesión
-          </button>
+          <div className="flex items-center gap-3">
+            <NotificationBell
+              onNew={loadData}
+              onOpen={(n) =>
+                setTab(n.type === "NEW_REQUEST" || n.type === "PROPOSAL_REJECTED" ? "radar" : "trabajos")
+              }
+            />
+            <button
+              onClick={handleSignOut}
+              className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Cerrar sesión
+            </button>
+          </div>
         </div>
       </header>
 
@@ -412,29 +439,18 @@ export default function JoberPage() {
           </div>
         )}
 
-        {tab === "radar" && (() => {
-          const visibleRadar =
-            mySpecialtyIds.length === 0 || showAllSpecialties
-              ? radar
-              : radar.filter((r) => mySpecialtyIds.includes(r.specialty_id));
-          return (
+        {tab === "radar" && (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-xl font-bold">Radar de oportunidades</h1>
-              {mySpecialtyIds.length > 0 && (
-                <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showAllSpecialties}
-                    onChange={(e) => setShowAllSpecialties(e.target.checked)}
-                  />
-                  Ver otras especialidades
-                </label>
-              )}
-            </div>
-            {mySpecialtyIds.length === 0 && (
+            <h1 className="text-xl font-bold">Radar de oportunidades</h1>
+            {(mySpecialtyIds.length === 0 || myAreaIds.length === 0) && (
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-                Aún no has elegido tus especialidades. Ve a{" "}
+                Aún no has elegido{" "}
+                {mySpecialtyIds.length > 0
+                  ? "tus zonas"
+                  : myAreaIds.length > 0
+                    ? "tus especialidades"
+                    : "tus especialidades ni tus zonas"}
+                . Ve a{" "}
                 <button
                   type="button"
                   onClick={() => setTab("perfil")}
@@ -442,19 +458,27 @@ export default function JoberPage() {
                 >
                   Perfil
                 </button>{" "}
-                para seleccionar tu oficio y ver solo solicitudes relevantes.
+                para completarlas: sin ellas no podemos avisarte de
+                solicitudes.
               </div>
             )}
             <p className="text-xs text-[var(--text-muted)]">
               Solo mostramos la zona aproximada. La dirección exacta se libera
               al aceptar tu propuesta.
             </p>
-            {visibleRadar.length === 0 ? (
+            {!jober.is_available && (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+                Estás como Ocupado: puedes ver el Radar, pero no te enviaremos
+                avisos de solicitudes nuevas.
+              </p>
+            )}
+            {radar.length === 0 ? (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--text-muted)]">
-                No hay solicitudes abiertas para tus especialidades por ahora.
+                No hay solicitudes abiertas de tus especialidades en tus zonas por
+                ahora.
               </div>
             ) : (
-              visibleRadar.map((req) => (
+              radar.map((req) => (
                 <div
                   key={req.id}
                   className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
@@ -465,8 +489,8 @@ export default function JoberPage() {
                       <p className="text-xs text-[var(--text-muted)]">
                         Zona: {req.approx_zone}
                         {req.alcaldia ? `, ${req.alcaldia}` : ""} · Gravedad:{" "}
-                        {SEVERITY_LABELS[req.severity] ?? req.severity} · Radio:{" "}
-                        {req.search_tier}
+                        {SEVERITY_LABELS[req.severity] ?? req.severity}
+                        {req.search_tier === "CITY" ? " · Busca en toda la ciudad" : ""}
                       </p>
                     </div>
                     <button
@@ -522,8 +546,7 @@ export default function JoberPage() {
               ))
             )}
           </div>
-          );
-        })()}
+        )}
 
         {tab === "trabajos" && (
           <div className="space-y-3">
@@ -724,7 +747,7 @@ export default function JoberPage() {
                   Mis especialidades ({mySpecialtyIds.length})
                 </h2>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Tu Radar mostrará únicamente solicitudes de los oficios que
+                  Tu Radar y tus avisos solo incluirán los oficios que
                   selecciones aquí.
                 </p>
               </div>
@@ -749,6 +772,12 @@ export default function JoberPage() {
                 })}
               </div>
             </div>
+            <JoberAreas
+              joberId={jober.id}
+              areas={allAreas}
+              selected={myAreaIds}
+              onChanged={loadData}
+            />
             {userId && <KycCard userId={userId} />}
           </div>
         )}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { AreaInput } from "@/components/AreaInput";
 import { PinMap } from "@/components/PinMap";
 import {
   ADDRESS_LABELS,
@@ -392,12 +393,10 @@ export function AddressForm({ initial, onSaved, onCancel }: AddressFormProps) {
               <label htmlFor={`${id}-alcaldia`} className="block text-sm font-medium mb-1">
                 Alcaldía o municipio
               </label>
-              <input
+              <AreaInput
                 id={`${id}-alcaldia`}
-                required
-                maxLength={120}
                 value={alcaldia}
-                onChange={(e) => setAlcaldia(e.target.value)}
+                onChange={setAlcaldia}
                 className={INPUT}
               />
             </div>

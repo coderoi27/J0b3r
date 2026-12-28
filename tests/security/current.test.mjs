@@ -5,6 +5,7 @@ import { anon, denied, intact, ok, one, signIn, signUp, signUpRaw } from "./api.
 
 let c1, c2, j1, j2, tercero, admin;
 let specialty;
+let areas;
 const EXACT = { lat: 19.4187654, lng: -99.1623456 };
 
 const newRequest = (client, title = "Fuga de prueba") =>
@@ -21,6 +22,11 @@ const newRequest = (client, title = "Fuga de prueba") =>
       p_exact_lng: EXACT.lng,
     }),
   );
+// Da de alta la especialidad y las zonas de un Jober.
+const works = async (jober, names, specialtyId = specialty) => {
+  await ok(jober.insert("jober_specialties", { jober_id: jober.joberId, specialty_id: specialtyId }));
+  await ok(jober.insert("jober_service_areas", names.map((n) => ({ jober_id: jober.joberId, service_area_id: areas[n] }))));
+};
 const propose = async (jober, requestId, price = 500) =>
   (
     await one(
@@ -66,6 +72,8 @@ before(async () => {
     jober.joberId = (await one(jober.get(`jober_profiles?select=id,bio&user_id=eq.${jober.id}`))).id;
   }
   specialty = (await ok(anon.get("service_specialties?select=id&slug=eq.plomeria")))[0].id;
+  areas = Object.fromEntries((await ok(anon.get("service_areas"))).map((a) => [a.name, a.id]));
+  for (const jober of [j1, j2, tercero]) await works(jober, ["Cuauhtémoc", "Gustavo A. Madero"]);
 });
 
 describe("ataques", () => {
@@ -378,6 +386,7 @@ test("Flujo completo: registro, solicitud, propuestas, PIN, término, pago y res
   const profile = await one(jober.get(`jober_profiles?select=id,bio&user_id=eq.${jober.id}`));
   assert.equal(profile.bio, "");
   jober.joberId = profile.id;
+  await works(jober, ["Cuauhtémoc"]);
 
   const id = await newRequest(cliente);
   const created = await one(request(cliente, id));
@@ -739,5 +748,131 @@ describe("direcciones guardadas", () => {
   test("DIR-05: sin Google Maps se guarda a mano, sin coordenadas", async () => {
     const id = await ok(requestFrom(c1, await ok(save(c1, { p_lat: null, p_lng: null, p_place_id: null }))));
     assert.equal((await one(request(c1, id))).approx_lat, null);
+  });
+});
+
+describe("zonas y avisos", () => {
+  const notices = (who, id) => who.get(`notifications?related_request_id=eq.${id}&order=created_at`);
+  const types = async (who, id) => (await ok(notices(who, id))).map((n) => n.type);
+  const sees = async (who, id) => (await ok(request(who, id))).length === 1;
+  const publish = (who, alcaldia, extra = {}) =>
+    who.rpc("create_request", {
+      p_specialty_id: carpentry, p_title: "Puerta ficticia", p_description: "Dato ficticio", p_severity: "HIGH",
+      p_approx_zone: "Colonia Ficticia", p_alcaldia: alcaldia, p_exact_address: "Calle Secreta 7", ...extra,
+    });
+  let carpentry, cerca, ciudad, lejos, ocupado, otroOficio;
+
+  before(async () => {
+    carpentry = (await ok(anon.get("service_specialties?select=id&slug=eq.carpinteria")))[0].id;
+    const add = async (name, alcaldia, specialtyId = carpentry) => {
+      const jober = await signUp(name);
+      await ok(jober.rpc("complete_registration", { p_role: "JOBER", p_full_name: `Persona ${name}`, p_alcaldia: alcaldia }));
+      jober.joberId = (await one(jober.get(`jober_profiles?select=id&user_id=eq.${jober.id}`))).id;
+      await ok(jober.insert("jober_specialties", { jober_id: jober.joberId, specialty_id: specialtyId }));
+      return jober;
+    };
+    // Sin acento y en minúsculas: el registro reconoce la alcaldía.
+    cerca = await add("cerca", " coyoacan ");
+    ciudad = await add("ciudad", "Tlalpan");
+    lejos = await add("lejos", "Naucalpan");
+    ocupado = await add("ocupado", "Coyoacán");
+    otroOficio = await add("otro-oficio", "Coyoacán", specialty);
+    await ok(ocupado.update(`jober_profiles?id=eq.${ocupado.joberId}&select=id`, { is_available: false }));
+  });
+
+  test("RES-01: avisa solo a Jobers disponibles de esa especialidad y alcaldía", async () => {
+    const id = await ok(publish(c1, "Coyoacán"));
+    const [notice] = await ok(notices(cerca, id));
+    assert.deepEqual(
+      [notice.type, notice.title, notice.body, notice.is_read],
+      ["NEW_REQUEST", "Nueva solicitud de Carpintería", "Puerta ficticia · Colonia Ficticia, Coyoacán · Gravedad alta", false],
+    );
+    for (const who of [ciudad, lejos, ocupado, otroOficio, c1, c2]) assert.deepEqual(await types(who, id), [], who.name);
+    const own = await one(request(c1, id));
+    assert.deepEqual([own.search_tier, own.notified_jobers, own.service_area_id], ["ALCALDIA", 1, areas["Coyoacán"]]);
+  });
+
+  test("RES-02: ampliar a la ciudad no repite avisos y solo lo hace el dueño", async () => {
+    const id = await ok(publish(c1, "Coyoacán"));
+    const escalate = (who) => who.rpc("escalate_request", { p_request_id: id });
+    for (const who of [c2, cerca, ciudad, anon]) await denied(escalate(who));
+    assert.equal(await sees(ciudad, id), false);
+    assert.equal(await ok(escalate(c1)), 1);
+    assert.deepEqual([await types(cerca, id), await types(ciudad, id), await types(lejos, id)], [["NEW_REQUEST"], ["NEW_REQUEST"], []]);
+    assert.deepEqual([await sees(ciudad, id), await sees(lejos, id)], [true, false]);
+    assert.equal((await one(request(c1, id))).notified_jobers, 2);
+    await denied(escalate(c1), /ya busca en toda la ciudad/);
+    // Sin nadie en la alcaldía, la ampliación es inmediata.
+    const alone = await ok(publish(c1, "Milpa Alta"));
+    assert.deepEqual([(await one(request(c1, alone))).search_tier, await types(cerca, alone)], ["CITY", ["NEW_REQUEST"]]);
+    await ok(c1.rpc("cancel_request", { p_request_id: alone, p_reason: "x" }));
+    await denied(c1.rpc("escalate_request", { p_request_id: alone }), /ya no busca/);
+  });
+
+  test("RES-03: un reporte abierto solo lo leen y cotizan los Jobers que corresponden", async () => {
+    const id = await ok(publish(c1, "Coyoacán"));
+    for (const who of [cerca, ocupado, c1, admin]) assert.equal(await sees(who, id), true, who.name);
+    for (const who of [c2, ciudad, lejos, otroOficio]) {
+      assert.equal(await sees(who, id), false, who.name);
+      if (who.joberId) await denied(who.insert("proposals", { request_id: id, jober_id: who.joberId, proposed_price: 1 }));
+    }
+    await denied(anon.get("service_requests"));
+    await denied(cerca.get(`service_request_private_details?request_id=eq.${id}`));
+  });
+
+  test("RES-03: nadie cambia zonas ajenas ni escribe avisos o el catálogo", async () => {
+    const mine = () => cerca.get("jober_service_areas");
+    await intact(mine, [
+      () => ciudad.remove(`jober_service_areas?jober_id=eq.${cerca.joberId}`),
+      () => ciudad.insert("jober_service_areas", { jober_id: cerca.joberId, service_area_id: areas.Tlalpan }),
+      () => anon.get("jober_service_areas"),
+      () => ciudad.get(`jober_service_areas?jober_id=eq.${cerca.joberId}`),
+    ]);
+    await intact(() => cerca.get("notifications?order=id"), [
+      () => c1.insert("notifications", { user_id: cerca.id, type: "NEW_REQUEST", title: "Falso" }),
+      () => c1.get(`notifications?user_id=eq.${cerca.id}`),
+      () => c1.update(`notifications?user_id=eq.${cerca.id}`, { is_read: true }),
+      () => cerca.update(`notifications?user_id=eq.${cerca.id}`, { title: "Falso" }),
+      () => cerca.insert("request_dispatches", { request_id: areas.Tlalpan, jober_id: cerca.joberId, tier: "CITY" }),
+      () => cerca.update(`service_areas?id=eq.${areas.Tlalpan}`, { city: "X" }),
+      () => c1.get("request_dispatches"),
+    ]);
+    const [first] = await ok(cerca.get("notifications?limit=1"));
+    assert.equal((await one(cerca.update(`notifications?id=eq.${first.id}`, { is_read: true }))).is_read, true);
+    // Cambiar de zona cambia de inmediato lo que se ve.
+    const id = await ok(publish(c1, "Coyoacán"));
+    await ok(ocupado.remove(`jober_service_areas?jober_id=eq.${ocupado.joberId}`));
+    assert.equal(await sees(ocupado, id), false);
+  });
+
+  test("RES-04: avisa de propuesta, aceptación y cancelación, nunca a quien la hizo", async () => {
+    const id = await ok(publish(c1, "Coyoacán"));
+    await ok(c1.rpc("escalate_request", { p_request_id: id }));
+    const chosen = await propose(cerca, id);
+    await propose(ciudad, id);
+    assert.deepEqual((await ok(notices(c1, id))).map((n) => n.title), ["Nueva propuesta de Persona cerca", "Nueva propuesta de Persona ciudad"]);
+    await ok(accept(c1, id, chosen));
+    assert.deepEqual(await types(cerca, id), ["NEW_REQUEST", "PROPOSAL_ACCEPTED"]);
+    assert.deepEqual(await types(ciudad, id), ["NEW_REQUEST", "PROPOSAL_REJECTED"]);
+    await ok(cerca.rpc("cancel_request", { p_request_id: id, p_reason: "Motivo ficticio" }));
+    assert.deepEqual(await types(c1, id), ["NEW_PROPOSAL", "NEW_PROPOSAL", "REQUEST_CANCELLED"]);
+    assert.deepEqual([(await types(cerca, id)).length, (await types(ciudad, id)).length], [2, 2]);
+
+    // Cancelada antes de aceptar: se avisa a quien envió propuesta.
+    const open = await ok(publish(c1, "Coyoacán"));
+    await propose(cerca, open);
+    await ok(c1.rpc("cancel_request", { p_request_id: open, p_reason: "x" }));
+    assert.deepEqual(await types(cerca, open), ["NEW_REQUEST", "REQUEST_CANCELLED"]);
+    assert.deepEqual(await types(c1, open), ["NEW_PROPOSAL"]);
+    for (const who of [cerca, ciudad]) assert.ok(!JSON.stringify(await ok(who.get("notifications"))).includes("Secreta"));
+  });
+
+  test("RES-01: reconoce variantes de la zona y rechaza las que no cubre", async () => {
+    for (const [text, name] of [["cuauhtemoc", "Cuauhtémoc"], ["Magdalena Contreras", "La Magdalena Contreras"], ["Ecatepec", "Ecatepec de Morelos"]]) {
+      assert.equal((await one(request(c2, await ok(publish(c2, text))))).alcaldia, name);
+    }
+    for (const bad of ["Monterrey", "", null]) await denied(publish(c2, bad), /todavía no llega/);
+    // Benito Juárez, pero en Cancún.
+    await denied(publish(c2, "Benito Juárez", { p_exact_lat: 21.16, p_exact_lng: -86.85 }), /todavía no llega/);
   });
 });

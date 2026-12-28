@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
+import { AreaInput } from "@/components/AreaInput";
 import { JoberLogo } from "@/components/JoberLogo";
 import { getBackendClient } from "@/lib/backend";
 
@@ -17,8 +18,8 @@ function RegistroForm() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [alcaldia, setAlcaldia] = useState("Cuauhtémoc");
-  const [colonia, setColonia] = useState("Roma Norte");
+  const [alcaldia, setAlcaldia] = useState("");
+  const [colonia, setColonia] = useState("");
   const [bio, setBio] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -218,11 +219,10 @@ function RegistroForm() {
             >
               Alcaldía / Municipio
             </label>
-            <input
+            <AreaInput
               id="alcaldia"
-              required
               value={alcaldia}
-              onChange={(e) => setAlcaldia(e.target.value)}
+              onChange={setAlcaldia}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -235,6 +235,7 @@ function RegistroForm() {
               required
               value={colonia}
               onChange={(e) => setColonia(e.target.value)}
+              placeholder="Ej. Roma Norte"
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
             />
           </div>

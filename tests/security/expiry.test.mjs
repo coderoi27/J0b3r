@@ -7,13 +7,14 @@ import { anon, denied, ok, one, signUp } from "./api.mjs";
 test("Un PIN caducado no inicia el trabajo, aunque sea correcto", async () => {
   const [cliente, jober] = [await signUp("cliente"), await signUp("jober")];
   await ok(cliente.rpc("complete_registration", { p_role: "REQUESTER", p_full_name: "Cliente" }));
-  await ok(jober.rpc("complete_registration", { p_role: "JOBER", p_full_name: "Jober" }));
+  await ok(jober.rpc("complete_registration", { p_role: "JOBER", p_full_name: "Jober", p_alcaldia: "Cuauhtémoc" }));
   const { id: joberId } = await one(jober.get(`jober_profiles?select=id&user_id=eq.${jober.id}`));
   const [specialty] = await ok(anon.get("service_specialties?select=id&limit=1"));
+  await ok(jober.insert("jober_specialties", { jober_id: joberId, specialty_id: specialty.id }));
   const id = await ok(
     cliente.rpc("create_request", {
       p_specialty_id: specialty.id, p_title: "x", p_description: "x", p_severity: "LOW",
-      p_approx_zone: "x", p_alcaldia: "x", p_exact_address: "Calle Inventada 1",
+      p_approx_zone: "x", p_alcaldia: "Cuauhtémoc", p_exact_address: "Calle Inventada 1",
     }),
   );
   const proposal = await one(jober.insert("proposals", { request_id: id, jober_id: joberId, proposed_price: 1 }));

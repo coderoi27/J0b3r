@@ -17,6 +17,7 @@ import {
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
+import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import { SAVED_ADDRESS_COLUMNS, type SavedAddress } from "@/lib/address";
@@ -64,6 +65,7 @@ interface RequestRow extends CancellationInfo {
   approx_zone: string;
   alcaldia: string | null;
   search_tier: string;
+  notified_jobers: number;
   status: string;
   assigned_jober_id: string | null;
   created_at: string;
@@ -86,6 +88,43 @@ function DemoTag() {
     <span className="shrink-0 rounded-md border border-amber-600/50 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
       Demo
     </span>
+  );
+}
+
+/** A cuántos Jobers se avisó y, si aún se puede, el botón para buscar en toda la ciudad. */
+function SearchReach({
+  request,
+  onEscalate,
+}: {
+  request: RequestRow;
+  onEscalate: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const count = request.notified_jobers;
+  const inCity = request.search_tier === "CITY";
+  const place = inCity ? "la ciudad" : (request.alcaldia ?? "tu zona");
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2.5">
+      <p className="text-xs">
+        {count === 0
+          ? `Aún no hay Jobers disponibles de esta especialidad en ${place}. Tu solicitud sigue abierta.`
+          : `Avisamos a ${count} ${count === 1 ? "Jober" : "Jobers"} en ${place}.`}
+      </p>
+      {!inCity && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await onEscalate();
+            setBusy(false);
+          }}
+          className="rounded-lg border border-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent)] cursor-pointer disabled:opacity-60"
+        >
+          Buscar en toda la ciudad
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -172,7 +211,7 @@ export default function SolicitantePage() {
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, assigned_jober_id, created_at, cancel_reason, cancelled_by_role, cancelled_at",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, notified_jobers, status, assigned_jober_id, created_at, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .eq("requester_id", uid)
             .order("created_at", { ascending: false }),
@@ -360,6 +399,25 @@ export default function SolicitantePage() {
     await loadData();
   }
 
+  async function handleEscalate(requestId: string) {
+    setError(null);
+    setMessage(null);
+    const { data: count, error: rpcErr } = await getBackendClient().rpc(
+      "escalate_request",
+      { p_request_id: requestId },
+    );
+    if (rpcErr) {
+      setError(rpcErr.message);
+    } else {
+      setMessage(
+        count === 0
+          ? "Ahora buscamos en toda la ciudad. Aún no hay más Jobers disponibles de esa especialidad."
+          : `Ahora buscamos en toda la ciudad. Avisamos a ${count} ${count === 1 ? "Jober" : "Jobers"} más.`,
+      );
+    }
+    await loadData();
+  }
+
   async function handleRenewPin(requestId: string) {
     setError(null);
     setMessage(null);
@@ -518,12 +576,18 @@ export default function SolicitantePage() {
               </p>
             </div>
           </div>
-          <button
-            onClick={handleSignOut}
-            className="shrink-0 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-          >
-            Salir
-          </button>
+          <div className="flex shrink-0 items-center gap-3">
+            <NotificationBell
+              onNew={loadData}
+              onOpen={() => setTab("trabajos")}
+            />
+            <button
+              onClick={handleSignOut}
+              className="text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              Salir
+            </button>
+          </div>
         </div>
       </header>
 
@@ -978,8 +1042,7 @@ export default function SolicitantePage() {
                         <p className="text-xs text-[var(--text-muted)]">
                           {req.approx_zone}
                           {req.alcaldia ? `, ${req.alcaldia}` : ""} · Gravedad:{" "}
-                          {SEVERITY_LABELS[req.severity] ?? req.severity} ·
-                          Radio: {req.search_tier}
+                          {SEVERITY_LABELS[req.severity] ?? req.severity}
                         </p>
                       </div>
                       <span
@@ -1006,6 +1069,12 @@ export default function SolicitantePage() {
                         Dirección protegida: {priv.exact_address}
                         {priv.unit ? ` · ${priv.unit}` : ""}
                       </div>
+                    )}
+                    {(req.status === "OPEN" || req.status === "QUOTED") && (
+                      <SearchReach
+                        request={req}
+                        onEscalate={() => handleEscalate(req.id)}
+                      />
                     )}
                     {req.status === "CANCELLED" && (
                       <CancellationNotice info={req} />

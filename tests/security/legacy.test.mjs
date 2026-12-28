@@ -50,7 +50,9 @@ before(async () => {
   for (const [u, role] of [[cliente, "REQUESTER"], [jober, "JOBER"], [tercero, "JOBER"]]) {
     await ok(u.insert("user_profiles", { id: u.id, role, full_name: u.name }));
   }
-  jober.joberId = (await one(jober.insert("jober_profiles", { user_id: jober.id, display_name: "Jober" }))).id;
+  for (const u of [jober, tercero]) {
+    u.joberId = (await one(u.insert("jober_profiles", { user_id: u.id, display_name: "Jober" }))).id;
+  }
   specialty = (await ok(anon.get("service_specialties?select=id&slug=eq.plomeria")))[0].id;
 
   ids.open = await oldRequest();
@@ -87,6 +89,14 @@ test("La fase 1 aplica con datos y el frontend anterior sigue funcionando", asyn
 test("La fase 2 y las migraciones posteriores aplican con datos", async () => {
   apply((f) => f >= "20261228001742");
   assert.equal((await one(anon.get(`jober_profiles?select=completed_jobs&id=eq.${jober.joberId}`))).completed_jobs, 2);
+});
+
+test("RES-03: una solicitud anterior sin zona la ven los Jobers de su especialidad", async () => {
+  const open = () => tercero.get(`service_requests?id=eq.${ids.open}`);
+  await denied(open());
+  await ok(tercero.insert("jober_specialties", { jober_id: tercero.joberId, specialty_id: specialty }));
+  assert.equal((await one(open())).service_area_id, null);
+  assert.deepEqual(await ok(tercero.get("notifications")), []); // la migración no avisa de lo anterior
 });
 
 test("SEG-02: ninguna coordenada exacta se pierde ni queda pública", async () => {
