@@ -10,6 +10,7 @@ interface KycRow {
   id: string;
   user_id: string;
   status: string;
+  is_demo: boolean;
   created_at: string;
 }
 
@@ -20,6 +21,7 @@ interface DisputeRow {
   details: string;
   status: string;
   created_at: string;
+  service_requests: { status: string } | null;
 }
 
 interface CategoryRow {
@@ -147,11 +149,11 @@ export default function AdminPage() {
             .order("sort_order"),
           backend
             .from("verification_records")
-            .select("id, user_id, status, created_at")
+            .select("id, user_id, status, is_demo, created_at")
             .order("created_at", { ascending: false }),
           backend
             .from("disputes")
-            .select("id, request_id, reason, details, status, created_at")
+            .select("id, request_id, reason, details, status, created_at, service_requests(status)")
             .order("created_at", { ascending: false }),
           backend
             .from("stores")
@@ -179,7 +181,7 @@ export default function AdminPage() {
         setNewSpecCatId((prev) => prev || cRows[0].id);
       }
       setKycRows((kyc.data ?? []) as KycRow[]);
-      setDisputeRows((disp.data ?? []) as DisputeRow[]);
+      setDisputeRows((disp.data ?? []) as unknown as DisputeRow[]);
       setStoreRows((storesRes.data ?? []) as StoreAdminRow[]);
       setClaimRows((claimsRes.data ?? []) as ClaimAdminRow[]);
       setProdCatRows((pCatsRes.data ?? []) as ProductCatAdminRow[]);
@@ -194,14 +196,16 @@ export default function AdminPage() {
 
   async function updateKyc(id: string, status: "VERIFIED" | "REJECTED") {
     const backend = getBackendClient();
-    const { error } = await backend
-      .from("verification_records")
-      .update({ status, reviewed_at: new Date().toISOString() })
-      .eq("id", id);
-    if (!error) {
-      setNotice(`Verificación marcada como ${status}.`);
-      await loadData();
+    const { error } = await backend.rpc("review_identity", {
+      p_record_id: id,
+      p_decision: status,
+    });
+    if (error) {
+      setNotice(`Error: ${error.message}`);
+      return;
     }
+    setNotice(`Verificación marcada como ${status}.`);
+    await loadData();
   }
 
   async function handleAddSpecialty(e: React.FormEvent) {
@@ -250,9 +254,6 @@ export default function AdminPage() {
       address: newStoreAddr.trim(),
       colonia: newStoreColonia.trim(),
       alcaldia: newStoreAlcaldia.trim(),
-      source: "MANUAL",
-      is_claimed: false,
-      is_active: true,
     });
     if (!error) {
       setNewStoreName("");
@@ -266,14 +267,13 @@ export default function AdminPage() {
 
   async function handleApproveClaim(claim: ClaimAdminRow) {
     const backend = getBackendClient();
-    await backend
-      .from("store_claim_requests")
-      .update({ status: "APPROVED", reviewed_at: new Date().toISOString() })
-      .eq("id", claim.id);
-    await backend
-      .from("stores")
-      .update({ is_claimed: true, owner_id: claim.requester_id })
-      .eq("id", claim.store_id);
+    const { error } = await backend.rpc("approve_store_claim", {
+      p_claim_id: claim.id,
+    });
+    if (error) {
+      setNotice(`Error: ${error.message}`);
+      return;
+    }
     setNotice("Reclamación aprobada. La tienda ahora está verificada.");
     await loadData();
   }
@@ -301,20 +301,27 @@ export default function AdminPage() {
     }
   }
 
-  async function resolveDispute(id: string) {
+  async function resolveDispute(id: string, outcome: "RESUME" | "CANCELLED") {
+    const resolution = window
+      .prompt("Motivo de la resolución (obligatorio):")
+      ?.trim();
+    if (!resolution) return;
     const backend = getBackendClient();
-    const { error } = await backend
-      .from("disputes")
-      .update({
-        status: "RESOLVED",
-        resolution: "Revisado y resuelto por operación Jober.",
-        resolved_at: new Date().toISOString(),
-      })
-      .eq("id", id);
-    if (!error) {
-      setNotice("Disputa marcada como resuelta.");
-      await loadData();
+    const { error } = await backend.rpc("resolve_dispute", {
+      p_dispute_id: id,
+      p_outcome: outcome,
+      p_resolution: resolution,
+    });
+    if (error) {
+      setNotice(`Error: ${error.message}`);
+      return;
     }
+    setNotice(
+      outcome === "CANCELLED"
+        ? "Disputa resuelta. El trabajo quedó cancelado."
+        : "Disputa resuelta. El trabajo volvió a su estado anterior.",
+    );
+    await loadData();
   }
 
   async function handleBootstrapAdmin(e: React.FormEvent) {
@@ -613,6 +620,7 @@ export default function AdminPage() {
                     <p className="font-semibold">Usuario: {row.user_id}</p>
                     <p className="text-[var(--text-muted)]">
                       Estado: {row.status}
+                      {row.is_demo ? " · Documento de muestra (demo)" : ""}
                     </p>
                   </div>
                   {row.status === "PENDING_REVIEW" && (
@@ -861,13 +869,22 @@ export default function AdminPage() {
                       {d.details} · Estado: {d.status}
                     </p>
                   </div>
-                  {d.status !== "RESOLVED" && (
-                    <button
-                      onClick={() => resolveDispute(d.id)}
-                      className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white cursor-pointer"
-                    >
-                      Resolver disputa
-                    </button>
+                  {(d.status !== "RESOLVED" ||
+                    d.service_requests?.status === "DISPUTED") && (
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => resolveDispute(d.id, "RESUME")}
+                        className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        Resolver y continuar trabajo
+                      </button>
+                      <button
+                        onClick={() => resolveDispute(d.id, "CANCELLED")}
+                        className="rounded-lg border border-red-400/50 px-3 py-1.5 font-semibold text-red-600 cursor-pointer"
+                      >
+                        Resolver y cancelar trabajo
+                      </button>
+                    </div>
                   )}
                 </div>
               ))

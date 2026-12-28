@@ -239,7 +239,6 @@ export default function InsumosPage() {
       store_id: storeId,
       requester_id: userId,
       business_proof: claimProof.trim(),
-      status: "PENDING",
     });
     if (error) {
       setNotice(`Error: ${error.message}`);
