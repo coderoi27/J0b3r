@@ -22,4 +22,10 @@ test("Un PIN caducado no inicia el trabajo, aunque sea correcto", async () => {
   await sleep(1500);
   await denied(jober.rpc("verify_arrival_pin", { p_request_id: id, p_pin: pin_code }), /caducó/);
   assert.equal((await one(cliente.get(`service_requests?id=eq.${id}`))).status, "ACCEPTED");
+  // El Cliente dueño genera otro sin abrir una disputa.
+  await denied(jober.rpc("renew_arrival_code", { p_request_id: id }), /dueño/);
+  await ok(cliente.rpc("renew_arrival_code", { p_request_id: id }));
+  const renewed = await one(cliente.get("request_arrival_codes"));
+  assert.ok(new Date(renewed.expires_at) > new Date(Date.now() - 1000) && renewed.attempts === 0);
+  assert.equal(await ok(jober.rpc("verify_arrival_pin", { p_request_id: id, p_pin: renewed.pin_code })), true);
 });

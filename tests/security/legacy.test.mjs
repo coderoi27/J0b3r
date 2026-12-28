@@ -72,6 +72,7 @@ before(async () => {
   await oldReceipt(ids.completed, { status: "CONFIRMED", jober_confirmed_at: new Date().toISOString() });
   await ok(cliente.insert("reviews", { request_id: ids.completed, author_id: cliente.id, target_id: jober.id, direction: "REQUESTER_TO_JOBER", rating: 5 }));
   await ok(jober.insert("reviews", { request_id: ids.completed, author_id: jober.id, target_id: cliente.id, direction: "JOBER_TO_REQUESTER", rating: 4 }));
+  await oldAccepted("COMPLETED"); // cerrado sin reseñas: antes no contaba
   ids.kyc = (await one(jober.insert("verification_records", { user_id: jober.id, id_front_key: "data:ficticio", selfie_key: "data:ficticio" }))).id;
 });
 
@@ -83,7 +84,10 @@ test("La fase 1 aplica con datos y el frontend anterior sigue funcionando", asyn
   assert.equal(await ok(jober.rpc("verify_arrival_pin", { p_request_id: ids.accepted, p_pin: "0000" })), false);
 });
 
-test("La fase 2 aplica con datos", () => apply((f) => f >= "20261228001742"));
+test("La fase 2 y las migraciones posteriores aplican con datos", async () => {
+  apply((f) => f >= "20261228001742");
+  assert.equal((await one(anon.get(`jober_profiles?select=completed_jobs&id=eq.${jober.joberId}`))).completed_jobs, 2);
+});
 
 test("SEG-02: ninguna coordenada exacta se pierde ni queda pública", async () => {
   const all = await ok(cliente.get("service_requests?select=id,approx_lat,approx_lng"));
