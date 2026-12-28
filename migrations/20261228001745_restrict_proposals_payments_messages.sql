@@ -57,6 +57,16 @@ revoke all on public.payment_receipts from anon, authenticated;
 grant select on public.payment_receipts to authenticated;
 grant update (receipt_key) on public.payment_receipts to authenticated;
 
+-- Hasta aquí cualquiera de las partes podía escribir la confirmación del Jober. Con confirm_payment,
+-- un trabajo con ambas confirmaciones ya es COMPLETED: en PENDING_PAYMENT solo quedan heredadas.
+update public.payment_receipts pr
+   set jober_confirmed_at = null,
+       status = 'SUBMITTED'
+  from public.service_requests sr
+ where sr.id = pr.request_id
+   and sr.status = 'PENDING_PAYMENT'
+   and (pr.jober_confirmed_at is not null or pr.status <> 'SUBMITTED');
+
 drop policy "payment_receipts_insert_payer" on public.payment_receipts;
 drop policy "payment_receipts_update_parties" on public.payment_receipts;
 create policy "payment_receipts_attach_image" on public.payment_receipts for update
