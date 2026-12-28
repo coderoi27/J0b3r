@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { loadGoogleMaps } from "@/lib/google-maps";
 
 export interface MapStorePoint {
   id: string;
@@ -27,20 +28,8 @@ export function StoresMap({ stores }: StoresMapProps) {
   );
 
   useEffect(() => {
-    if (!apiKey) return;
-    if (window.google?.maps) {
-      setReady(true);
-      return;
-    }
-    const script = document.createElement("script");
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
-      apiKey,
-    )}&libraries=places&language=es&region=MX`;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => setReady(Boolean(window.google?.maps));
-    document.head.appendChild(script);
-  }, [apiKey]);
+    loadGoogleMaps().then(setReady);
+  }, []);
 
   useEffect(() => {
     if (!ready || !containerRef.current || !window.google?.maps?.Map) return;

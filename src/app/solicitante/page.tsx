@@ -3,18 +3,23 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { AddressPicker } from "@/components/AddressPicker";
+import { AddressBook, AddressPicker } from "@/components/AddressBook";
 import {
   CancelRequestButton,
   CancellationNotice,
   type CancellationInfo,
 } from "@/components/CancelRequest";
 import { DisputeButton } from "@/components/DisputeButton";
+import {
+  PRIVATE_DETAIL_COLUMNS,
+  type PrivateDetail,
+} from "@/components/JobAddress";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
+import { SAVED_ADDRESS_COLUMNS, type SavedAddress } from "@/lib/address";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
@@ -62,11 +67,6 @@ interface RequestRow extends CancellationInfo {
   status: string;
   assigned_jober_id: string | null;
   created_at: string;
-}
-
-interface PrivateDetail {
-  request_id: string;
-  exact_address: string;
 }
 
 const PROPOSAL_LABELS: Record<string, string> = {
@@ -123,13 +123,23 @@ export default function SolicitantePage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [severity, setSeverity] = useState("MEDIUM");
-  const [approxZone, setApproxZone] = useState("Roma Norte");
-  const [alcaldia, setAlcaldia] = useState("Cuauhtémoc");
-  const [exactAddress, setExactAddress] = useState("");
-  const [exactLat, setExactLat] = useState<number | null>(null);
-  const [exactLng, setExactLng] = useState<number | null>(null);
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [addressId, setAddressId] = useState<string | null>(null);
   const [preferredWindow, setPreferredWindow] = useState("Hoy por la tarde");
   const [submitting, setSubmitting] = useState(false);
+
+  // Sin elección, la principal: la consulta la pone primero.
+  const address = addresses.find((a) => a.id === addressId) ?? addresses[0];
+
+  const loadAddresses = useCallback(async () => {
+    const { data, error: loadErr } = await getBackendClient()
+      .from("saved_addresses")
+      .select(SAVED_ADDRESS_COLUMNS)
+      .order("is_default", { ascending: false })
+      .order("created_at");
+    if (loadErr) throw new Error("No se pudieron cargar tus direcciones.");
+    setAddresses((data ?? []) as unknown as SavedAddress[]);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -166,16 +176,15 @@ export default function SolicitantePage() {
             )
             .eq("requester_id", uid)
             .order("created_at", { ascending: false }),
+          loadAddresses(),
         ]);
 
       if (profile?.full_name) setUserName(profile.full_name);
       if (profile?.colonia) {
         setUserColonia(profile.colonia);
-        setApproxZone(profile.colonia);
       }
       if (profile?.alcaldia) {
         setUserAlcaldia(profile.alcaldia);
-        setAlcaldia(profile.alcaldia);
       }
 
       const specList = (specs ?? []) as Specialty[];
@@ -199,7 +208,7 @@ export default function SolicitantePage() {
             .in("request_id", ids),
           backend
             .from("service_request_private_details")
-            .select("request_id, exact_address")
+            .select(PRIVATE_DETAIL_COLUMNS)
             .in("request_id", ids),
           backend
             .from("request_arrival_codes")
@@ -223,7 +232,7 @@ export default function SolicitantePage() {
           );
         }
         const map: Record<string, PrivateDetail> = {};
-        for (const p of (privs ?? []) as PrivateDetail[]) {
+        for (const p of (privs ?? []) as unknown as PrivateDetail[]) {
           map[p.request_id] = p;
         }
         setPrivateDetails(map);
@@ -276,7 +285,7 @@ export default function SolicitantePage() {
     } finally {
       setLoading(false);
     }
-  }, [specialtyId]);
+  }, [specialtyId, loadAddresses]);
 
   useEffect(() => {
     loadData();
@@ -293,23 +302,19 @@ export default function SolicitantePage() {
 
   async function handleCreateRequest(e: React.FormEvent) {
     e.preventDefault();
-    if (!userId) return;
+    if (!userId || !address) return;
     setError(null);
     setMessage(null);
     setSubmitting(true);
 
     try {
       const backend = getBackendClient();
-      const { error: reqErr } = await backend.rpc("create_request", {
+      const { error: reqErr } = await backend.rpc("create_request_from_address", {
+        p_address_id: address.id,
         p_specialty_id: specialtyId,
         p_title: title.trim(),
         p_description: description.trim(),
         p_severity: severity,
-        p_approx_zone: approxZone.trim(),
-        p_alcaldia: alcaldia.trim(),
-        p_exact_address: exactAddress.trim(),
-        p_exact_lat: exactLat,
-        p_exact_lng: exactLng,
         p_preferred_window: preferredWindow.trim(),
       });
 
@@ -320,11 +325,8 @@ export default function SolicitantePage() {
 
       setTitle("");
       setDescription("");
-      setExactAddress("");
-      setExactLat(null);
-      setExactLng(null);
       setMessage(
-        `Solicitud creada en ${approxZone}. Tu PIN de llegada aparecerá cuando aceptes una propuesta.`,
+        `Solicitud creada en ${address.colonia}. Tu PIN de llegada aparecerá cuando aceptes una propuesta.`,
       );
       setTab("trabajos");
       await loadData();
@@ -829,10 +831,19 @@ export default function SolicitantePage() {
         {tab === "solicitar" && (
           <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
             <h1 className="text-xl font-bold">Nueva solicitud</h1>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Tu dirección exacta permanece protegida hasta que aceptes una
-              propuesta.
-            </p>
+            <section className="mt-5 space-y-2">
+              <h2 className="text-sm font-medium">¿Dónde es el trabajo?</h2>
+              <AddressPicker
+                addresses={addresses}
+                selected={address}
+                onSelect={setAddressId}
+                onChanged={loadAddresses}
+              />
+              <p className="text-xs text-[var(--text-muted)]">
+                Los Jobers solo ven tu colonia y alcaldía. La dirección se
+                comparte con quien elijas, al aceptar su propuesta.
+              </p>
+            </section>
             <form onSubmit={handleCreateRequest} className="mt-5 space-y-4">
               <div>
                 <label className="block text-sm font-medium mb-1">
@@ -903,59 +914,16 @@ export default function SolicitantePage() {
                   />
                 </div>
               </div>
-              <AddressPicker
-                defaultColonia={approxZone}
-                defaultAlcaldia={alcaldia}
-                onSelect={(loc) => {
-                  setExactAddress(loc.exactAddress);
-                  if (loc.colonia) setApproxZone(loc.colonia);
-                  if (loc.alcaldia) setAlcaldia(loc.alcaldia);
-                  setExactLat(loc.lat);
-                  setExactLng(loc.lng);
-                }}
-              />
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="block text-sm font-medium mb-1">
-                    Colonia (visible en radar)
-                  </label>
-                  <input
-                    required
-                    value={approxZone}
-                    onChange={(e) => setApproxZone(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium mb-1">
-                    Alcaldía / Municipio
-                  </label>
-                  <input
-                    required
-                    value={alcaldia}
-                    onChange={(e) => setAlcaldia(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">
-                  Dirección exacta (privada)
-                </label>
-                <input
-                  required
-                  value={exactAddress}
-                  onChange={(e) => setExactAddress(e.target.value)}
-                  placeholder="Calle, número exterior/interior, referencias"
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm"
-                />
-              </div>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !address}
                 className="w-full rounded-lg bg-[var(--accent)] py-3 text-sm font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
               >
-                {submitting ? "Publicando..." : "Publicar solicitud"}
+                {submitting
+                  ? "Publicando..."
+                  : address
+                    ? "Publicar solicitud"
+                    : "Guarda una dirección para publicar"}
               </button>
             </form>
           </div>
@@ -1036,6 +1004,7 @@ export default function SolicitantePage() {
                           </>
                         )}
                         Dirección protegida: {priv.exact_address}
+                        {priv.unit ? ` · ${priv.unit}` : ""}
                       </div>
                     )}
                     {req.status === "CANCELLED" && (
@@ -1202,6 +1171,7 @@ export default function SolicitantePage() {
                 Rol: Cliente
               </p>
             </div>
+            <AddressBook addresses={addresses} onChanged={loadAddresses} />
             {userId && <KycCard userId={userId} />}
           </div>
         )}

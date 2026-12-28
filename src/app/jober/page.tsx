@@ -9,6 +9,11 @@ import {
   type CancellationInfo,
 } from "@/components/CancelRequest";
 import { DisputeButton } from "@/components/DisputeButton";
+import {
+  JobAddress,
+  PRIVATE_DETAIL_COLUMNS,
+  type PrivateDetail,
+} from "@/components/JobAddress";
 import { JobChat } from "@/components/JobChat";
 import { JobEvidenceBox } from "@/components/JobEvidenceBox";
 import { JoberLogo } from "@/components/JoberLogo";
@@ -45,11 +50,6 @@ interface RequestRow extends CancellationInfo {
   assigned_jober_id: string | null;
   requester_id: string;
   specialty_id: string;
-}
-
-interface PrivateDetail {
-  request_id: string;
-  exact_address: string;
 }
 
 interface JoberBadgeRow {
@@ -170,7 +170,7 @@ export default function JoberPage() {
         const [{ data: privs }, { data: revRows }] = await Promise.all([
           backend
             .from("service_request_private_details")
-            .select("request_id, exact_address")
+            .select(PRIVATE_DETAIL_COLUMNS)
             .in("request_id", myIds),
           backend
             .from("reviews")
@@ -181,7 +181,7 @@ export default function JoberPage() {
             .eq("author_id", session.user.id),
         ]);
         const map: Record<string, PrivateDetail> = {};
-        for (const p of (privs ?? []) as PrivateDetail[]) {
+        for (const p of (privs ?? []) as unknown as PrivateDetail[]) {
           map[p.request_id] = p;
         }
         setPrivateDetails(map);
@@ -554,12 +554,7 @@ export default function JoberPage() {
                         {st.label}
                       </span>
                     </div>
-                    {priv && (
-                      <div className="rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-xs text-[var(--accent)]">
-                        Dirección liberada:{" "}
-                        <strong>{priv.exact_address}</strong>
-                      </div>
-                    )}
+                    {priv && <JobAddress detail={priv} />}
                     {req.status === "CANCELLED" && (
                       <CancellationNotice info={req} />
                     )}

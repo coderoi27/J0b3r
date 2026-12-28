@@ -638,3 +638,106 @@ describe("bloque 1", () => {
     await denied(reviewed(anon, j2.joberId));
   });
 });
+
+describe("direcciones guardadas", () => {
+  const save = (who, extra = {}) =>
+    who.rpc("save_address", {
+      p_label: "HOME",
+      p_formatted_address: "Calle Inventada 18, Colonia Ficticia",
+      p_colonia: "Colonia Ficticia",
+      p_alcaldia: "Gustavo A. Madero",
+      p_unit: "Int. 4",
+      p_access_notes: "Portón ficticio",
+      p_lat: EXACT.lat,
+      p_lng: EXACT.lng,
+      p_place_id: "lugar-ficticio",
+      ...extra,
+    });
+  const list = (who) => who.get("saved_addresses?order=created_at");
+  const requestFrom = (who, addressId) =>
+    who.rpc("create_request_from_address", {
+      p_address_id: addressId,
+      p_specialty_id: specialty,
+      p_title: "Fuga",
+      p_description: "Dato ficticio",
+      p_severity: "MEDIUM",
+    });
+  const details = (who, id) => who.get(`service_request_private_details?request_id=eq.${id}`);
+
+  test("DIR-01: solo su dueño lee, cambia, borra o usa una dirección", async () => {
+    const id = await ok(save(c1));
+    for (const who of [c2, j1, tercero, admin, anon]) await denied(who.get(`saved_addresses?id=eq.${id}`));
+    await intact(() => c1.get(`saved_addresses?id=eq.${id}`), [
+      ...[c2, j1, admin, anon].flatMap((who) => [
+        () => who.update(`saved_addresses?id=eq.${id}`, { unit: "X" }),
+        () => who.remove(`saved_addresses?id=eq.${id}`),
+        () => save(who, { p_address_id: id }),
+        () => who.rpc("set_default_address", { p_address_id: id }),
+        () => who.rpc("delete_address", { p_address_id: id }),
+        () => requestFrom(who, id),
+      ]),
+      () => c2.insert("saved_addresses", { user_id: c1.id, formatted_address: "X", colonia: "X", alcaldia: "X" }),
+      () => c1.update(`saved_addresses?id=eq.${id}`, { user_id: c2.id }),
+    ]);
+    await denied(requestFrom(c2, id), /Elige una de tus direcciones/);
+    await denied(save(anon));
+    // Un Jober puede tener direcciones, pero no publicar solicitudes.
+    await denied(requestFrom(j2, await ok(save(j2))), /Solo una cuenta de Cliente/);
+  });
+
+  test("DIR-02: valida los datos", async () => {
+    for (const bad of [
+      { p_formatted_address: " " }, { p_colonia: "" }, { p_alcaldia: null }, { p_label: "HOTEL" },
+      { p_lat: null }, { p_lat: 91 }, { p_lng: -181 }, { p_access_notes: "x".repeat(301) },
+    ]) await denied(save(c1, bad));
+  });
+
+  test("DIR-03: siempre hay exactamente una principal", async () => {
+    const [a, b, c] = [await ok(save(c2)), await ok(save(c2, { p_label: "WORK" })), await ok(save(c2, { p_label: "OTHER", p_name: "Mamá" }))];
+    const main = async () => (await ok(list(c2))).filter((x) => x.is_default).map((x) => x.id);
+    assert.deepEqual(await main(), [a]);
+    await ok(c2.rpc("set_default_address", { p_address_id: b }));
+    assert.deepEqual(await main(), [b]);
+    await denied(c2.update(`saved_addresses?id=eq.${a}`, { is_default: true }));
+    await ok(save(c2, { p_address_id: b, p_label: "WORK", p_unit: "Piso 2" }));
+    assert.deepEqual(await main(), [b]);
+    await ok(c2.rpc("delete_address", { p_address_id: b }));
+    assert.deepEqual(await main(), [c]);
+  });
+
+  test("DIR-04: el Jober recibe la dirección completa solo al ser aceptado, y es una copia", async () => {
+    const address = await ok(save(c1));
+    const id = await ok(requestFrom(c1, address));
+    const seen = await one(request(j1, id));
+    assert.deepEqual(
+      [seen.approx_zone, seen.alcaldia, seen.approx_lat, seen.approx_lng],
+      ["Colonia Ficticia", "Gustavo A. Madero", 19.42, -99.16],
+    );
+    for (const secret of ["Inventada", "Int. 4", "Portón", "19.4187", "lugar-ficticio"]) {
+      assert.ok(!JSON.stringify(seen).includes(secret), secret);
+    }
+    const proposal = await propose(j1, id);
+    await propose(j2, id);
+    for (const who of [j1, j2, tercero]) await denied(details(who, id));
+    await ok(accept(c1, id, proposal));
+    for (const who of [j2, tercero, c2]) await denied(details(who, id));
+    const expected = ["Calle Inventada 18, Colonia Ficticia", "Int. 4", "Portón ficticio", EXACT.lat, EXACT.lng];
+    const read = async () => {
+      const d = await one(details(j1, id));
+      return [d.exact_address, d.unit, d.access_notes, d.exact_lat, d.exact_lng];
+    };
+    assert.deepEqual(await read(), expected);
+    // Editar o borrar la dirección no cambia el trabajo.
+    await ok(save(c1, { p_address_id: address, p_formatted_address: "Otra 1", p_unit: null }));
+    assert.deepEqual(await read(), expected);
+    await ok(c1.rpc("delete_address", { p_address_id: address }));
+    assert.deepEqual(await read(), expected);
+    await ok(c1.rpc("cancel_request", { p_request_id: id, p_reason: "Motivo ficticio" }));
+    await denied(details(j1, id));
+  });
+
+  test("DIR-05: sin Google Maps se guarda a mano, sin coordenadas", async () => {
+    const id = await ok(requestFrom(c1, await ok(save(c1, { p_lat: null, p_lng: null, p_place_id: null }))));
+    assert.equal((await one(request(c1, id))).approx_lat, null);
+  });
+});

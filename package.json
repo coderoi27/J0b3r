@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:security": "node tests/security/run.mjs"
+    "test:security": "node tests/security/run.mjs",
+    "test:address": "node --test tests/address.test.mjs"
   },
   "dependencies": {
     "@aws-amplifygen3/auth-js": "^1.0.0",
