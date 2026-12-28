@@ -5,15 +5,10 @@ import { getBackendClient } from "@/lib/backend";
 
 interface DisputeButtonProps {
   requestId: string;
-  userId: string;
   onOpened: () => Promise<void> | void;
 }
 
-export function DisputeButton({
-  requestId,
-  userId,
-  onOpened,
-}: DisputeButtonProps) {
+export function DisputeButton({ requestId, onOpened }: DisputeButtonProps) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("Desacuerdo en el servicio");
   const [details, setDetails] = useState("");
@@ -26,21 +21,15 @@ export function DisputeButton({
     setError(null);
     try {
       const backend = getBackendClient();
-      const { error: dispErr } = await backend.from("disputes").insert({
-        request_id: requestId,
-        opened_by_id: userId,
-        reason,
-        details: details.trim(),
-        status: "OPEN",
+      const { error: dispErr } = await backend.rpc("open_dispute", {
+        p_request_id: requestId,
+        p_reason: reason,
+        p_details: details.trim(),
       });
       if (dispErr) {
         setError(dispErr.message);
         return;
       }
-      await backend
-        .from("service_requests")
-        .update({ status: "DISPUTED" })
-        .eq("id", requestId);
       setOpen(false);
       await onOpened();
     } catch (err) {

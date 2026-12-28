@@ -13,7 +13,6 @@ import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
-  generateArrivalPin,
   getBackendClient,
 } from "@/lib/backend";
 import {
@@ -55,7 +54,6 @@ interface RequestRow {
 interface PrivateDetail {
   request_id: string;
   exact_address: string;
-  arrival_pin: string;
 }
 
 export default function SolicitantePage() {
@@ -74,8 +72,8 @@ export default function SolicitantePage() {
   const [privateDetails, setPrivateDetails] = useState<
     Record<string, PrivateDetail>
   >({});
+  const [arrivalPins, setArrivalPins] = useState<Record<string, string>>({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
-  const [joberUserIds, setJoberUserIds] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,8 +86,8 @@ export default function SolicitantePage() {
   const [approxZone, setApproxZone] = useState("Roma Norte");
   const [alcaldia, setAlcaldia] = useState("Cuauhtémoc");
   const [exactAddress, setExactAddress] = useState("");
-  const [approxLat, setApproxLat] = useState<number | null>(null);
-  const [approxLng, setApproxLng] = useState<number | null>(null);
+  const [exactLat, setExactLat] = useState<number | null>(null);
+  const [exactLng, setExactLng] = useState<number | null>(null);
   const [preferredWindow, setPreferredWindow] = useState("Hoy por la tarde");
   const [submitting, setSubmitting] = useState(false);
 
@@ -151,7 +149,8 @@ export default function SolicitantePage() {
 
       if (reqList.length > 0) {
         const ids = reqList.map((r) => r.id);
-        const [{ data: props }, { data: privs }] = await Promise.all([
+        const [{ data: props }, { data: privs }, { data: codes }] =
+          await Promise.all([
           backend
             .from("proposals")
             .select(
@@ -160,7 +159,11 @@ export default function SolicitantePage() {
             .in("request_id", ids),
           backend
             .from("service_request_private_details")
-            .select("request_id, exact_address, arrival_pin")
+            .select("request_id, exact_address")
+            .in("request_id", ids),
+          backend
+            .from("request_arrival_codes")
+            .select("request_id, pin_code")
             .in("request_id", ids),
         ]);
         setProposals((props ?? []) as ProposalRow[]);
@@ -169,6 +172,13 @@ export default function SolicitantePage() {
           map[p.request_id] = p;
         }
         setPrivateDetails(map);
+        setArrivalPins(
+          Object.fromEntries(
+            ((codes ?? []) as { request_id: string; pin_code: string }[]).map(
+              (c) => [c.request_id, c.pin_code],
+            ),
+          ),
+        );
 
         const { data: revRows } = await backend
           .from("reviews")
@@ -182,24 +192,10 @@ export default function SolicitantePage() {
           revMap[rv.request_id] = rv;
         }
         setMyReviews(revMap);
-
-        const assignedIds = reqList
-          .map((r) => r.assigned_jober_id)
-          .filter((x): x is string => Boolean(x));
-        if (assignedIds.length > 0) {
-          const { data: jps } = await backend
-            .from("jober_profiles")
-            .select("id, user_id")
-            .in("id", assignedIds);
-          const jMap: Record<string, string> = {};
-          for (const jp of (jps ?? []) as { id: string; user_id: string }[]) {
-            jMap[jp.id] = jp.user_id;
-          }
-          setJoberUserIds(jMap);
-        }
       } else {
         setProposals([]);
         setPrivateDetails({});
+        setArrivalPins({});
         setMyReviews({});
       }
     } catch (err) {
@@ -233,49 +229,31 @@ export default function SolicitantePage() {
 
     try {
       const backend = getBackendClient();
-      const { data: created, error: reqErr } = await backend
-        .from("service_requests")
-        .insert({
-          requester_id: userId,
-          specialty_id: specialtyId,
-          title: title.trim(),
-          description: description.trim(),
-          severity,
-          approx_zone: approxZone.trim(),
-          alcaldia: alcaldia.trim(),
-          approx_lat: approxLat,
-          approx_lng: approxLng,
-          preferred_window: preferredWindow.trim(),
-          search_tier: "COLONIA",
-          status: "OPEN",
-        })
-        .select("id")
-        .single();
+      const { error: reqErr } = await backend.rpc("create_request", {
+        p_specialty_id: specialtyId,
+        p_title: title.trim(),
+        p_description: description.trim(),
+        p_severity: severity,
+        p_approx_zone: approxZone.trim(),
+        p_alcaldia: alcaldia.trim(),
+        p_exact_address: exactAddress.trim(),
+        p_exact_lat: exactLat,
+        p_exact_lng: exactLng,
+        p_preferred_window: preferredWindow.trim(),
+      });
 
-      if (reqErr || !created) {
-        setError(reqErr?.message || "No se pudo crear la solicitud.");
-        return;
-      }
-
-      const pin = generateArrivalPin();
-      const { error: privErr } = await backend
-        .from("service_request_private_details")
-        .insert({
-          request_id: created.id,
-          exact_address: exactAddress.trim(),
-          arrival_pin: pin,
-        });
-
-      if (privErr) {
-        setError(privErr.message);
+      if (reqErr) {
+        setError(reqErr.message);
         return;
       }
 
       setTitle("");
       setDescription("");
       setExactAddress("");
+      setExactLat(null);
+      setExactLng(null);
       setMessage(
-        `Solicitud creada en ${approxZone}. Tu PIN de llegada protegido es ${pin}.`,
+        `Solicitud creada en ${approxZone}. Tu PIN de llegada aparecerá cuando aceptes una propuesta.`,
       );
       setTab("trabajos");
       await loadData();
@@ -293,44 +271,19 @@ export default function SolicitantePage() {
     setMessage(null);
     const backend = getBackendClient();
 
-    const { error: reqErr } = await backend
-      .from("service_requests")
-      .update({
-        status: "ACCEPTED",
-        assigned_jober_id: proposal.jober_id,
-        accepted_proposal_id: proposal.id,
-      })
-      .eq("id", proposal.request_id);
+    const { error: reqErr } = await backend.rpc("accept_proposal", {
+      p_request_id: proposal.request_id,
+      p_proposal_id: proposal.id,
+    });
 
     if (reqErr) {
       setError(reqErr.message);
       return;
     }
-
-    await backend
-      .from("proposals")
-      .update({ status: "ACCEPTED" })
-      .eq("id", proposal.id);
 
     setMessage(
       "Propuesta aceptada. Ahora el Jober asignado puede ver tu dirección exacta.",
     );
-    await loadData();
-  }
-
-  async function handleConfirmCompleted(requestId: string) {
-    setError(null);
-    setMessage(null);
-    const backend = getBackendClient();
-    const { error: reqErr } = await backend
-      .from("service_requests")
-      .update({ status: "COMPLETED" })
-      .eq("id", requestId);
-    if (reqErr) {
-      setError(reqErr.message);
-      return;
-    }
-    setMessage("¡Trabajo completado y pago confirmado! Gracias por usar Jober.");
     await loadData();
   }
 
@@ -559,13 +512,13 @@ export default function SolicitantePage() {
                         : "Buscando Jobers cercanos"}
                     </p>
                   </div>
-                  {privateDetails[activeRequest.id] && (
+                  {arrivalPins[activeRequest.id] && (
                     <div className="shrink-0 rounded-xl bg-white/15 px-3 py-2 text-center">
                       <p className="text-[10px] uppercase tracking-wide text-white/80">
                         PIN
                       </p>
                       <p className="font-mono text-lg font-bold leading-none">
-                        {privateDetails[activeRequest.id].arrival_pin}
+                        {arrivalPins[activeRequest.id]}
                       </p>
                     </div>
                   )}
@@ -853,8 +806,8 @@ export default function SolicitantePage() {
                   setExactAddress(loc.exactAddress);
                   if (loc.colonia) setApproxZone(loc.colonia);
                   if (loc.alcaldia) setAlcaldia(loc.alcaldia);
-                  setApproxLat(loc.lat);
-                  setApproxLng(loc.lng);
+                  setExactLat(loc.lat);
+                  setExactLng(loc.lng);
                 }}
               />
               <div className="grid gap-4 sm:grid-cols-2">
@@ -965,23 +918,26 @@ export default function SolicitantePage() {
                     </p>
                     {priv && (
                       <div className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
-                        <strong>PIN de llegada:</strong>{" "}
-                        <span className="font-mono font-bold text-[var(--accent)]">
-                          {priv.arrival_pin}
-                        </span>{" "}
-                        · Dirección protegida: {priv.exact_address}
+                        {arrivalPins[req.id] && (
+                          <>
+                            <strong>PIN de llegada:</strong>{" "}
+                            <span className="font-mono font-bold text-[var(--accent)]">
+                              {arrivalPins[req.id]}
+                            </span>{" "}
+                            ·{" "}
+                          </>
+                        )}
+                        Dirección protegida: {priv.exact_address}
                       </div>
                     )}
                     {(req.status === "PENDING_PAYMENT" ||
                       req.status === "COMPLETED") &&
-                      userId &&
-                      req.assigned_jober_id &&
-                      joberUserIds[req.assigned_jober_id] && (
+                      req.assigned_jober_id && (
                         <PaymentReceiptBox
                           requestId={req.id}
                           role="REQUESTER"
-                          payerId={userId}
-                          payeeId={joberUserIds[req.assigned_jober_id]}
+                          requestStatus={req.status}
+                          onConfirmed={loadData}
                           defaultAmount={
                             reqProps.find((p) => p.status === "ACCEPTED")
                               ?.proposed_price ?? 0
@@ -992,24 +948,15 @@ export default function SolicitantePage() {
                     {req.status === "PENDING_PAYMENT" && (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
                         <p className="text-xs font-medium">
-                          El Jober marcó este trabajo como finalizado.
+                          El Jober marcó este trabajo como finalizado. Se
+                          cerrará cuando ambos confirmen el pago.
                         </p>
-                        <button
-                          onClick={() => handleConfirmCompleted(req.id)}
-                          className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          Confirmar pago y cerrar
-                        </button>
                       </div>
                     )}
                     {req.status === "COMPLETED" &&
-                      userId &&
-                      req.assigned_jober_id &&
-                      joberUserIds[req.assigned_jober_id] && (
+                      req.assigned_jober_id && (
                         <ReviewBox
                           requestId={req.id}
-                          authorId={userId}
-                          targetId={joberUserIds[req.assigned_jober_id]}
                           direction="REQUESTER_TO_JOBER"
                           existingReview={myReviews[req.id]}
                           onSubmitted={loadData}
@@ -1019,11 +966,11 @@ export default function SolicitantePage() {
                     {userId && req.assigned_jober_id && (
                       <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border)]">
                         <JobChat requestId={req.id} currentUserId={userId} />
-                        {req.status !== "DISPUTED" &&
-                          req.status !== "CANCELLED" && (
+                        {["ACCEPTED", "IN_PROGRESS", "PENDING_PAYMENT"].includes(
+                          req.status,
+                        ) && (
                             <DisputeButton
                               requestId={req.id}
-                              userId={userId}
                               onOpened={loadData}
                             />
                           )}

@@ -28,8 +28,6 @@ export interface ReviewRow {
 
 interface ReviewBoxProps {
   requestId: string;
-  authorId: string;
-  targetId: string;
   direction: "REQUESTER_TO_JOBER" | "JOBER_TO_REQUESTER";
   existingReview?: ReviewRow;
   onSubmitted: () => Promise<void> | void;
@@ -37,8 +35,6 @@ interface ReviewBoxProps {
 
 export function ReviewBox({
   requestId,
-  authorId,
-  targetId,
   direction,
   existingReview,
   onSubmitted,
@@ -67,19 +63,15 @@ export function ReviewBox({
 
     try {
       const backend = getBackendClient();
-      const { error: insertErr } = await backend.from("reviews").insert({
-        request_id: requestId,
-        author_id: authorId,
-        target_id: targetId,
-        direction,
-        rating,
-        comment: comment.trim(),
-        badge_tags: tags,
-        is_published: false,
+      const { error: rpcErr } = await backend.rpc("submit_review", {
+        p_request_id: requestId,
+        p_rating: rating,
+        p_comment: comment.trim(),
+        p_badge_tags: tags,
       });
 
-      if (insertErr) {
-        setError(insertErr.message);
+      if (rpcErr) {
+        setError(rpcErr.message);
         return;
       }
 

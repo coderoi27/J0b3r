@@ -253,7 +253,6 @@ export default function JoberPage() {
       proposed_price: Number(price),
       proposed_window: windowText.trim(),
       message: quoteMsg.trim(),
-      status: "PENDING",
     });
 
     if (propErr) {
@@ -284,7 +283,9 @@ export default function JoberPage() {
       return;
     }
     if (!ok) {
-      setError("PIN incorrecto. Verifica los 4 dígitos con el Solicitante.");
+      setError(
+        "PIN incorrecto. Verifica los 4 dígitos con el Solicitante; tienes 5 intentos en total.",
+      );
       return;
     }
     setMessage("PIN verificado en servidor. ¡El trabajo ya está en curso!");
@@ -295,10 +296,9 @@ export default function JoberPage() {
     setError(null);
     setMessage(null);
     const backend = getBackendClient();
-    const { error: upErr } = await backend
-      .from("service_requests")
-      .update({ status: "PENDING_PAYMENT" })
-      .eq("id", requestId);
+    const { error: upErr } = await backend.rpc("finish_job", {
+      p_request_id: requestId,
+    });
     if (upErr) {
       setError(upErr.message);
       return;
@@ -583,13 +583,12 @@ export default function JoberPage() {
                       </div>
                     )}
                     {(req.status === "PENDING_PAYMENT" ||
-                      req.status === "COMPLETED") &&
-                      userId && (
+                      req.status === "COMPLETED") && (
                         <PaymentReceiptBox
                           requestId={req.id}
                           role="JOBER"
-                          payerId={req.requester_id}
-                          payeeId={userId}
+                          requestStatus={req.status}
+                          onConfirmed={loadData}
                         />
                       )}
 
@@ -604,12 +603,10 @@ export default function JoberPage() {
                         />
                       )}
 
-                    {req.status === "COMPLETED" && userId && (
+                    {req.status === "COMPLETED" && (
                       <div className="pt-2">
                         <ReviewBox
                           requestId={req.id}
-                          authorId={userId}
-                          targetId={req.requester_id}
                           direction="JOBER_TO_REQUESTER"
                           existingReview={myReviews[req.id]}
                           onSubmitted={loadData}
@@ -619,11 +616,11 @@ export default function JoberPage() {
                     {userId && (
                       <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border)]">
                         <JobChat requestId={req.id} currentUserId={userId} />
-                        {req.status !== "DISPUTED" &&
-                          req.status !== "CANCELLED" && (
+                        {["ACCEPTED", "IN_PROGRESS", "PENDING_PAYMENT"].includes(
+                          req.status,
+                        ) && (
                             <DisputeButton
                               requestId={req.id}
-                              userId={userId}
                               onOpened={loadData}
                             />
                           )}

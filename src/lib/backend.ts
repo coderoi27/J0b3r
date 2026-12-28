@@ -26,10 +26,6 @@ export function getBackendClient(): AmplifyClient {
   return cachedClient;
 }
 
-export function generateArrivalPin(): string {
-  return String(Math.floor(1000 + Math.random() * 9000));
-}
-
 export const STATUS_LABELS: Record<
   string,
   { label: string; bg: string; color: string }

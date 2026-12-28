@@ -10,15 +10,16 @@ interface ReceiptRow {
   reference: string | null;
   receipt_key: string | null;
   status: string;
+  payer_confirmed_at: string | null;
   jober_confirmed_at: string | null;
 }
 
 interface PaymentReceiptBoxProps {
   requestId: string;
   role: "REQUESTER" | "JOBER";
-  payerId: string;
-  payeeId: string;
+  requestStatus: string;
   defaultAmount?: number;
+  onConfirmed: () => Promise<void> | void;
 }
 
 function compressImageToDataUrl(file: File): Promise<string> {
@@ -51,9 +52,9 @@ function compressImageToDataUrl(file: File): Promise<string> {
 export function PaymentReceiptBox({
   requestId,
   role,
-  payerId,
-  payeeId,
+  requestStatus,
   defaultAmount = 0,
+  onConfirmed,
 }: PaymentReceiptBoxProps) {
   const [receipt, setReceipt] = useState<ReceiptRow | null>(null);
   const [amount, setAmount] = useState(
@@ -72,7 +73,7 @@ export function PaymentReceiptBox({
       const { data } = await backend
         .from("payment_receipts")
         .select(
-          "id, amount, method, reference, receipt_key, status, jober_confirmed_at",
+          "id, amount, method, reference, receipt_key, status, payer_confirmed_at, jober_confirmed_at",
         )
         .eq("request_id", requestId)
         .maybeSingle();
@@ -110,20 +111,18 @@ export function PaymentReceiptBox({
     setError(null);
     try {
       const backend = getBackendClient();
-      const { error: err } = await backend.from("payment_receipts").insert({
-        request_id: requestId,
-        payer_id: payerId,
-        payee_id: payeeId,
-        amount: Number(amount),
-        method,
-        reference: reference.trim() || null,
-        receipt_key: imageDataUrl,
-        status: "SUBMITTED",
+      const { error: err } = await backend.rpc("confirm_payment", {
+        p_request_id: requestId,
+        p_amount: Number(amount),
+        p_method: method,
+        p_reference: reference.trim() || null,
+        p_receipt_key: imageDataUrl,
       });
       if (err) {
         setError(err.message);
         return;
       }
+      await onConfirmed();
       await loadReceipt();
     } finally {
       setSaving(false);
@@ -157,17 +156,14 @@ export function PaymentReceiptBox({
     setError(null);
     try {
       const backend = getBackendClient();
-      const { error: err } = await backend
-        .from("payment_receipts")
-        .update({
-          status: "CONFIRMED",
-          jober_confirmed_at: new Date().toISOString(),
-        })
-        .eq("id", receipt.id);
+      const { error: err } = await backend.rpc("confirm_payment", {
+        p_request_id: requestId,
+      });
       if (err) {
         setError(err.message);
         return;
       }
+      await onConfirmed();
       await loadReceipt();
     } finally {
       setSaving(false);
@@ -180,6 +176,9 @@ export function PaymentReceiptBox({
     const hasImage =
       typeof receipt.receipt_key === "string" &&
       receipt.receipt_key.startsWith("data:image/");
+
+    const myConfirmation =
+      role === "JOBER" ? receipt.jober_confirmed_at : receipt.payer_confirmed_at;
 
     return (
       <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5 text-xs space-y-2">
@@ -248,15 +247,26 @@ export function PaymentReceiptBox({
           </div>
         )}
 
-        {role === "JOBER" && receipt.status === "SUBMITTED" && (
+        {requestStatus === "PENDING_PAYMENT" && !myConfirmation && (
           <button
             type="button"
             onClick={handleConfirm}
             disabled={saving}
             className="mt-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
           >
-            {saving ? "Confirmando..." : "Confirmar recepción del pago"}
+            {saving
+              ? "Confirmando..."
+              : role === "JOBER"
+                ? "Confirmar recepción del pago"
+                : "Confirmar que ya pagué"}
           </button>
+        )}
+
+        {requestStatus === "PENDING_PAYMENT" && myConfirmation && (
+          <p className="text-[var(--text-muted)]">
+            Ya confirmaste tu parte. El trabajo se cierra cuando confirme la
+            otra persona.
+          </p>
         )}
 
         {error && (
@@ -265,6 +275,8 @@ export function PaymentReceiptBox({
       </div>
     );
   }
+
+  if (requestStatus !== "PENDING_PAYMENT") return null;
 
   if (role !== "REQUESTER") {
     return (
@@ -279,7 +291,7 @@ export function PaymentReceiptBox({
       onSubmit={handleSubmit}
       className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-2.5"
     >
-      <p className="text-xs font-semibold">Enviar comprobante de pago</p>
+      <p className="text-xs font-semibold">Registrar y confirmar mi pago</p>
       <div className="grid gap-2 sm:grid-cols-2">
         <input
           type="number"
@@ -333,7 +345,7 @@ export function PaymentReceiptBox({
         disabled={saving}
         className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
       >
-        {saving ? "Enviando..." : "Registrar comprobante"}
+        {saving ? "Enviando..." : "Registrar pago"}
       </button>
     </form>
   );
