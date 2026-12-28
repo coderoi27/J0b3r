@@ -27,10 +27,16 @@ const works = async (jober, names, specialtyId = specialty) => {
   await ok(jober.insert("jober_specialties", { jober_id: jober.joberId, specialty_id: specialtyId }));
   await ok(jober.insert("jober_service_areas", names.map((n) => ({ jober_id: jober.joberId, service_area_id: areas[n] }))));
 };
-const propose = async (jober, requestId, price = 500) =>
+const inHours = (hours) => new Date(Date.now() + hours * 3600_000).toISOString();
+// Cada propuesta usa otra hora: así las reservas de un mismo Jober no se enciman.
+let slot = 0;
+const offer = (jober, requestId, extra = {}) => ({
+  request_id: requestId, jober_id: jober.joberId, proposed_price: 500, starts_at: inHours(++slot), duration_minutes: 30, ...extra,
+});
+const propose = async (jober, requestId, price = 500, extra = {}) =>
   (
     await one(
-      jober.insert("proposals", { request_id: requestId, jober_id: jober.joberId, proposed_price: price }),
+      jober.insert("proposals", offer(jober, requestId, { proposed_price: price, ...extra })),
     )
   ).id;
 const accept = (client, requestId, proposalId) =>
@@ -248,13 +254,13 @@ describe("ataques", () => {
       () => c1.update(`proposals?id=eq.${proposal}`, { proposed_price: 1 }),
       () => j1.update(`proposals?id=eq.${proposal}`, { proposed_price: 9999 }),
       () => admin.update(`proposals?id=eq.${proposal}`, { proposed_price: 1 }),
-      () => j1.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1, status: "ACCEPTED" }),
-      () => j2.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1 }),
-      () => c2.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1 }),
+      () => j1.insert("proposals", offer(j1, id, { status: "ACCEPTED" })),
+      () => j2.insert("proposals", offer(j1, id)),
+      () => c2.insert("proposals", offer(j1, id)),
       () => j2.get(`proposals?id=eq.${proposal}`),
     ]);
     const closed = await jobAt("ACCEPTED");
-    await denied(j2.insert("proposals", { request_id: closed, jober_id: j2.joberId, proposed_price: 1 }));
+    await denied(j2.insert("proposals", offer(j2, closed)));
     assert.equal((await ok(c1.get(`proposals?request_id=eq.${closed}`))).length, 1);
   });
 
@@ -506,7 +512,7 @@ describe("bloque 1", () => {
       const states = (await ok(c1.get(`proposals?request_id=eq.${id}`))).map((p) => p.status);
       assert.deepEqual(states, ["REJECTED", "REJECTED"]);
       await denied(accept(c1, id, proposals[0]), /ya no acepta propuestas/);
-      await denied(j1.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1 }));
+      await denied(j1.insert("proposals", offer(j1, id)));
       await denied(request(tercero, id));
     }
   });
@@ -814,7 +820,7 @@ describe("zonas y avisos", () => {
     for (const who of [cerca, ocupado, c1, admin]) assert.equal(await sees(who, id), true, who.name);
     for (const who of [c2, ciudad, lejos, otroOficio]) {
       assert.equal(await sees(who, id), false, who.name);
-      if (who.joberId) await denied(who.insert("proposals", { request_id: id, jober_id: who.joberId, proposed_price: 1 }));
+      if (who.joberId) await denied(who.insert("proposals", offer(who, id)));
     }
     await denied(anon.get("service_requests"));
     await denied(cerca.get(`service_request_private_details?request_id=eq.${id}`));
@@ -874,5 +880,133 @@ describe("zonas y avisos", () => {
     for (const bad of ["Monterrey", "", null]) await denied(publish(c2, bad), /todavía no llega/);
     // Benito Juárez, pero en Cancún.
     await denied(publish(c2, "Benito Juárez", { p_exact_lat: 21.16, p_exact_lng: -86.85 }), /todavía no llega/);
+  });
+});
+
+describe("reservas", () => {
+  const same = (a, b) => assert.equal(new Date(a).getTime(), new Date(b).getTime());
+  const change = (who, id, starts_at, extra = {}) =>
+    who.rpc("propose_schedule_change", { p_request_id: id, p_starts_at: starts_at, ...extra });
+  const respond = (who, changeId, accept) =>
+    who.rpc("respond_schedule_change", { p_change_id: changeId, p_accept: accept });
+  const last = async (who, id) => (await ok(who.get(`notifications?related_request_id=eq.${id}&order=created_at.desc&limit=1`)))[0];
+  // Días lejanos: no chocan con las horas que usan las demás pruebas.
+  let day = 40;
+  const nextDay = () => inHours(++day * 24);
+  const reserved = async (client, jober, starts_at) => {
+    const id = await newRequest(client);
+    await ok(accept(client, id, await propose(jober, id, 500, { starts_at, duration_minutes: 120 })));
+    return id;
+  };
+  const plus = (iso, minutes) => new Date(new Date(iso).getTime() + minutes * 60_000).toISOString();
+
+  test("RES-05: la propuesta exige fecha futura, duración y costo", async () => {
+    const id = await newRequest(c1);
+    for (const bad of [
+      { starts_at: null }, { starts_at: inHours(-1) }, { starts_at: inHours(24 * 91) },
+      { duration_minutes: null }, { duration_minutes: 5 }, { duration_minutes: 99999 }, { proposed_price: null }, { proposed_price: -1 },
+    ]) await denied(j1.insert("proposals", offer(j1, id, bad)));
+  });
+
+  test("RES-05: una sola propuesta vigente por Jober, y solo la suya cambia", async () => {
+    const id = await newRequest(c1);
+    const [first, other] = [await propose(j1, id, 400), await propose(j2, id, 450)];
+    await denied(j2.insert("proposals", offer(j1, id)));
+    const second = await propose(j1, id, 380);
+    const states = Object.fromEntries((await ok(c1.get(`proposals?request_id=eq.${id}`))).map((p) => [p.id, p.status]));
+    assert.deepEqual(states, { [first]: "REVISED", [other]: "PENDING", [second]: "PENDING" });
+    assert.equal((await last(c1, id)).title, "Persona jober1 actualizó su propuesta");
+    await denied(accept(c1, id, first), /ya no está disponible/);
+    // Dos envíos simultáneos tampoco dejan dos vigentes.
+    await Promise.all([1, 2, 3].map(() => j1.insert("proposals", offer(j1, id))));
+    assert.equal((await ok(c1.get(`proposals?request_id=eq.${id}&jober_id=eq.${j1.joberId}&status=eq.PENDING`))).length, 1);
+  });
+
+  test("RES-06: aceptar reserva el horario y el PIN dura hasta después de la cita", async () => {
+    const start = nextDay();
+    const id = await reserved(c1, j1, start);
+    const row = await one(request(c1, id));
+    same(row.scheduled_start, start);
+    same(row.scheduled_end, plus(start, 120));
+    assert.match((await last(j1, id)).body, /^Fuga de prueba · \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
+    same((await one(c1.get(`request_arrival_codes?request_id=eq.${id}`))).expires_at, plus(start, 7 * 1440));
+  });
+
+  test("RES-06: dos reservas del mismo Jober no se enciman; seguidas sí caben", async () => {
+    const start = nextDay();
+    const [a, b, next] = [await newRequest(c1), await newRequest(c2), await newRequest(c2)];
+    const at = (minutes) => ({ starts_at: plus(start, minutes), duration_minutes: 120 });
+    const [pa, pb, pn] = [await propose(j1, a, 1, at(0)), await propose(j1, b, 1, at(60)), await propose(j1, next, 1, at(120))];
+    await ok(accept(c1, a, pa));
+    await denied(accept(c2, b, pb), /ya reservó ese horario/);
+    // El rechazo no deja nada a medias.
+    assert.equal(await status(c2, b), "OPEN");
+    assert.equal((await one(c2.get(`proposals?id=eq.${pb}`))).status, "PENDING");
+    await ok(accept(c2, next, pn));
+    await denied(j1.insert("proposals", offer(j1, b, at(30))), /Ya tienes un trabajo reservado/);
+    await propose(j2, b, 1, at(30)); // otro Jober sí puede
+    // Cancelar libera el horario.
+    await ok(c1.rpc("cancel_request", { p_request_id: a, p_reason: "x" }));
+    await ok(accept(c2, b, await propose(j1, b, 1, at(0))));
+  });
+
+  test("RES-06: dos Clientes aceptan al mismo Jober a la vez y solo uno reserva (10 rondas)", async () => {
+    for (let round = 0; round < 10; round++) {
+      const starts_at = nextDay();
+      const [a, b] = [await newRequest(c1), await newRequest(c2)];
+      const [pa, pb] = [await propose(j1, a, 1, { starts_at }), await propose(j1, b, 1, { starts_at })];
+      const results = await Promise.all([accept(c1, a, pa), accept(c2, b, pb)]);
+      assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+    }
+  });
+
+  test("RES-07: la fecha cambia solo cuando la otra parte acepta", async () => {
+    const [start, other, third] = [nextDay(), nextDay(), nextDay()];
+    const id = await reserved(c1, j1, start);
+    const current = async () => (await one(request(c1, id))).scheduled_start;
+    const pin = await pinOf(c1, id);
+    for (const who of [c2, j2, admin, anon]) await denied(change(who, id, other));
+    const first = await ok(change(j1, id, other));
+    assert.equal((await last(c1, id)).type, "SCHEDULE_PROPOSED");
+    for (const who of [c2, j2, anon]) await denied(who.get(`schedule_changes?request_id=eq.${id}`));
+    for (const who of [j1, c2, j2, admin, anon]) await denied(respond(who, first, true));
+    await denied(c1.update(`schedule_changes?id=eq.${first}`, { status: "ACCEPTED" }));
+    await denied(c1.insert("schedule_changes", { request_id: id, proposed_by: j1.id, starts_at: other, duration_minutes: 30 }));
+    same(await current(), start);
+
+    // Contrapropuesta: responde a la anterior.
+    const second = await ok(change(c1, id, third));
+    await denied(respond(c1, first, true), /ya no está pendiente/);
+    assert.equal(await ok(respond(j1, second, true)), "ACCEPTED");
+    same(await current(), third);
+    same((await one(request(c1, id))).scheduled_end, plus(third, 120));
+    assert.equal((await last(c1, id)).type, "SCHEDULE_ACCEPTED");
+    assert.equal(await pinOf(c1, id), pin);
+    same((await one(c1.get(`request_arrival_codes?request_id=eq.${id}`))).expires_at, plus(third, 7 * 1440));
+
+    const refused = await ok(change(j1, id, other));
+    assert.equal(await ok(respond(c1, refused, false)), "REJECTED");
+    assert.equal((await last(j1, id)).type, "SCHEDULE_REJECTED");
+    const withdrawn = await ok(change(j1, id, other));
+    assert.equal(await ok(respond(j1, withdrawn, false)), "WITHDRAWN");
+    same(await current(), third);
+  });
+
+  test("RES-07: el cambio respeta otras reservas y el estado del trabajo", async () => {
+    const [start, busy, free] = [nextDay(), nextDay(), nextDay()];
+    const id = await reserved(c1, j1, start);
+    await reserved(c2, j1, busy);
+    await denied(change(c1, id, plus(busy, 60)), /otro trabajo en ese horario/);
+    await denied(change(c1, id, start), /ya es la fecha/);
+    await denied(change(c1, id, inHours(-1)), /no hayan pasado/);
+    // El horario se ocupa mientras el cambio espera respuesta.
+    const late = await ok(change(c1, id, free));
+    await reserved(c2, j1, plus(free, -60));
+    await denied(respond(j1, late, true), /otro trabajo en ese horario/);
+    same((await one(request(c1, id))).scheduled_start, start);
+    // Al iniciar el trabajo, el cambio pendiente caduca.
+    assert.equal(await ok(verify(j1, id, await pinOf(c1, id))), true);
+    assert.equal((await one(c1.get(`schedule_changes?id=eq.${late}`))).status, "EXPIRED");
+    await denied(change(c1, id, nextDay()), /antes de iniciar/);
   });
 });

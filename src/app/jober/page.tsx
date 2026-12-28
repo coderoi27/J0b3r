@@ -21,13 +21,21 @@ import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
 import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
+import { type MyProposal, ProposalForm } from "@/components/ProposalForm";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
+import { ScheduleBox } from "@/components/ScheduleBox";
 import { loadServiceAreas, type ServiceArea } from "@/lib/areas";
 import {
   SEVERITY_LABELS,
   STATUS_LABELS,
   getBackendClient,
 } from "@/lib/backend";
+import {
+  SCHEDULE_CHANGE_COLUMNS,
+  type ScheduleChange,
+  durationLabel,
+  slotLabel,
+} from "@/lib/schedule";
 
 interface JoberProfile {
   id: string;
@@ -53,6 +61,8 @@ interface RequestRow extends CancellationInfo {
   assigned_jober_id: string | null;
   requester_id: string;
   specialty_id: string;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
 }
 
 interface JoberBadgeRow {
@@ -86,11 +96,8 @@ export default function JoberPage() {
   const [myAreaIds, setMyAreaIds] = useState<string[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [quoteFor, setQuoteFor] = useState<string | null>(null);
-  const [price, setPrice] = useState("450");
-  const [windowText, setWindowText] = useState("Hoy a las 5:00 PM");
-  const [quoteMsg, setQuoteMsg] = useState(
-    "Puedo revisar el problema hoy mismo y darte garantía.",
-  );
+  const [myProposals, setMyProposals] = useState<Record<string, MyProposal>>({});
+  const [changes, setChanges] = useState<Record<string, ScheduleChange>>({});
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -126,19 +133,19 @@ export default function JoberPage() {
       setJober(joberRow);
       setUserId(session.user.id);
 
-      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }, areas, { data: myAreas }] =
+      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }, areas, { data: myAreas }, { data: myProps }, { data: pending }] =
         await Promise.all([
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, scheduled_start, scheduled_end, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .in("status", ["OPEN", "QUOTED"])
             .order("created_at", { ascending: false }),
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, scheduled_start, scheduled_end, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .eq("assigned_jober_id", joberRow.id)
             .order("created_at", { ascending: false }),
@@ -160,6 +167,17 @@ export default function JoberPage() {
             .from("jober_service_areas")
             .select("service_area_id")
             .eq("jober_id", joberRow.id),
+          backend
+            .from("proposals")
+            .select(
+              "request_id, proposed_price, starts_at, duration_minutes, message",
+            )
+            .eq("jober_id", joberRow.id)
+            .eq("status", "PENDING"),
+          backend
+            .from("schedule_changes")
+            .select(SCHEDULE_CHANGE_COLUMNS)
+            .eq("status", "PENDING"),
         ]);
 
       setMyBadges((badges ?? []) as JoberBadgeRow[]);
@@ -179,8 +197,27 @@ export default function JoberPage() {
 
       // La base solo entrega las solicitudes de sus especialidades y zonas.
       setRadar((openReqs ?? []) as RequestRow[]);
+      setMyProposals(
+        Object.fromEntries(
+          ((myProps ?? []) as MyProposal[]).map((p) => [p.request_id, p]),
+        ),
+      );
+      setChanges(
+        Object.fromEntries(
+          ((pending ?? []) as ScheduleChange[]).map((c) => [c.request_id, c]),
+        ),
+      );
       const myList = (myReqs ?? []) as RequestRow[];
-      setAssigned(myList);
+      // Agenda: primero lo reservado, del más próximo al más lejano; después, lo demás.
+      const upcoming = (r: RequestRow) =>
+        ["ACCEPTED", "IN_PROGRESS"].includes(r.status) && r.scheduled_start
+          ? new Date(r.scheduled_start).getTime()
+          : Infinity;
+      setAssigned(
+        [...myList].sort((a, b) =>
+          upcoming(a) === upcoming(b) ? 0 : upcoming(a) - upcoming(b),
+        ),
+      );
 
       if (myList.length > 0) {
         const myIds = myList.map((r) => r.id);
@@ -264,26 +301,8 @@ export default function JoberPage() {
     }
   }
 
-  async function handleSendProposal(e: React.FormEvent, requestId: string) {
-    e.preventDefault();
-    if (!jober) return;
+  async function handleProposalSent() {
     setError(null);
-    setMessage(null);
-
-    const backend = getBackendClient();
-    const { error: propErr } = await backend.from("proposals").insert({
-      request_id: requestId,
-      jober_id: jober.id,
-      proposed_price: Number(price),
-      proposed_window: windowText.trim(),
-      message: quoteMsg.trim(),
-    });
-
-    if (propErr) {
-      setError(propErr.message);
-      return;
-    }
-
     setQuoteFor(null);
     setMessage("Propuesta enviada al Cliente.");
     await loadData();
@@ -478,7 +497,9 @@ export default function JoberPage() {
                 ahora.
               </div>
             ) : (
-              radar.map((req) => (
+              radar.map((req) => {
+                const mine = myProposals[req.id];
+                return (
                 <div
                   key={req.id}
                   className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3"
@@ -499,51 +520,41 @@ export default function JoberPage() {
                       }
                       className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
-                      {quoteFor === req.id ? "Cancelar" : "Enviar propuesta"}
+                      {quoteFor === req.id
+                        ? "Cancelar"
+                        : mine
+                          ? "Cambiar propuesta"
+                          : "Enviar propuesta"}
                     </button>
                   </div>
                   <p className="text-sm text-[var(--text-muted)]">
                     {req.description}
                   </p>
+                  {req.preferred_window && (
+                    <p className="text-xs">
+                      <strong>El Cliente prefiere:</strong> {req.preferred_window}
+                    </p>
+                  )}
+                  {mine && quoteFor !== req.id && (
+                    <p className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
+                      <strong>Tu propuesta:</strong> $
+                      {Number(mine.proposed_price).toFixed(2)} MXN
+                      {mine.starts_at && mine.duration_minutes
+                        ? ` · ${slotLabel(mine.starts_at)} · ${durationLabel(mine.duration_minutes)}`
+                        : " · falta la fecha: actualízala para que puedan aceptarla"}
+                    </p>
+                  )}
                   {quoteFor === req.id && (
-                    <form
-                      onSubmit={(e) => handleSendProposal(e, req.id)}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3"
-                    >
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <input
-                          type="number"
-                          min="0"
-                          required
-                          value={price}
-                          onChange={(e) => setPrice(e.target.value)}
-                          placeholder="Precio MXN"
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-                        />
-                        <input
-                          required
-                          value={windowText}
-                          onChange={(e) => setWindowText(e.target.value)}
-                          placeholder="Fecha / horario"
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-                        />
-                      </div>
-                      <textarea
-                        rows={2}
-                        value={quoteMsg}
-                        onChange={(e) => setQuoteMsg(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-                      />
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        Confirmar propuesta
-                      </button>
-                    </form>
+                    <ProposalForm
+                      requestId={req.id}
+                      joberId={jober.id}
+                      current={mine}
+                      onSent={handleProposalSent}
+                    />
                   )}
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -577,6 +588,17 @@ export default function JoberPage() {
                         {st.label}
                       </span>
                     </div>
+                    {userId && req.status !== "CANCELLED" && (
+                      <ScheduleBox
+                        requestId={req.id}
+                        userId={userId}
+                        canChange={req.status === "ACCEPTED"}
+                        start={req.scheduled_start}
+                        end={req.scheduled_end}
+                        pending={changes[req.id]}
+                        onChanged={loadData}
+                      />
+                    )}
                     {priv && <JobAddress detail={priv} />}
                     {req.status === "CANCELLED" && (
                       <CancellationNotice info={req} />

@@ -19,6 +19,7 @@ import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
 import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
+import { ScheduleBox } from "@/components/ScheduleBox";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import { SAVED_ADDRESS_COLUMNS, type SavedAddress } from "@/lib/address";
 import {
@@ -42,6 +43,13 @@ import {
   zoneLabel,
 } from "@/lib/jober";
 
+import {
+  SCHEDULE_CHANGE_COLUMNS,
+  type ScheduleChange,
+  durationLabel,
+  slotLabel,
+} from "@/lib/schedule";
+
 interface Specialty {
   id: string;
   name: string;
@@ -53,6 +61,8 @@ interface ProposalRow {
   jober_id: string;
   proposed_price: number;
   proposed_window: string | null;
+  starts_at: string | null;
+  duration_minutes: number | null;
   message: string;
   status: string;
 }
@@ -68,6 +78,9 @@ interface RequestRow extends CancellationInfo {
   notified_jobers: number;
   status: string;
   assigned_jober_id: string | null;
+  specialty_id: string;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
   created_at: string;
 }
 
@@ -151,6 +164,7 @@ export default function SolicitantePage() {
   const [arrivalPins, setArrivalPins] = useState<Record<string, ArrivalPin>>(
     {},
   );
+  const [changes, setChanges] = useState<Record<string, ScheduleChange>>({});
   const [jobers, setJobers] = useState<Record<string, JoberSummary>>({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
   const [searchQuery, setSearchQuery] = useState("");
@@ -211,7 +225,7 @@ export default function SolicitantePage() {
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, notified_jobers, status, assigned_jober_id, created_at, cancel_reason, cancelled_by_role, cancelled_at",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, notified_jobers, status, assigned_jober_id, specialty_id, scheduled_start, scheduled_end, created_at, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .eq("requester_id", uid)
             .order("created_at", { ascending: false }),
@@ -237,14 +251,15 @@ export default function SolicitantePage() {
 
       if (reqList.length > 0) {
         const ids = reqList.map((r) => r.id);
-        const [{ data: props }, { data: privs }, { data: codes }] =
+        const [{ data: props }, { data: privs }, { data: codes }, { data: pending }] =
           await Promise.all([
           backend
             .from("proposals")
             .select(
-              "id, request_id, jober_id, proposed_price, proposed_window, message, status",
+              "id, request_id, jober_id, proposed_price, proposed_window, starts_at, duration_minutes, message, status",
             )
-            .in("request_id", ids),
+            .in("request_id", ids)
+            .neq("status", "REVISED"),
           backend
             .from("service_request_private_details")
             .select(PRIVATE_DETAIL_COLUMNS)
@@ -253,7 +268,16 @@ export default function SolicitantePage() {
             .from("request_arrival_codes")
             .select("request_id, pin_code, attempts, expires_at")
             .in("request_id", ids),
+          backend
+            .from("schedule_changes")
+            .select(SCHEDULE_CHANGE_COLUMNS)
+            .eq("status", "PENDING"),
         ]);
+        setChanges(
+          Object.fromEntries(
+            ((pending ?? []) as ScheduleChange[]).map((c) => [c.request_id, c]),
+          ),
+        );
         const propList = (props ?? []) as ProposalRow[];
         setProposals(propList);
         if (propList.length > 0) {
@@ -394,7 +418,7 @@ export default function SolicitantePage() {
     }
 
     setMessage(
-      "Propuesta aceptada. Ahora el Jober asignado puede ver tu dirección exacta.",
+      "Propuesta aceptada y horario reservado. Ahora el Jober asignado puede ver tu dirección exacta.",
     );
     await loadData();
   }
@@ -1026,6 +1050,9 @@ export default function SolicitantePage() {
                 const reqProps = proposals.filter(
                   (p) => p.request_id === req.id,
                 );
+                const specialty = specialties.find(
+                  (s) => s.id === req.specialty_id,
+                )?.name;
                 const priv = privateDetails[req.id];
                 const pin =
                   req.status === "CANCELLED" ? undefined : arrivalPins[req.id];
@@ -1055,6 +1082,17 @@ export default function SolicitantePage() {
                     <p className="text-sm text-[var(--text-muted)]">
                       {req.description}
                     </p>
+                    {req.assigned_jober_id && req.status !== "CANCELLED" && (
+                      <ScheduleBox
+                        requestId={req.id}
+                        userId={userId}
+                        canChange={req.status === "ACCEPTED"}
+                        start={req.scheduled_start}
+                        end={req.scheduled_end}
+                        pending={changes[req.id]}
+                        onChanged={loadData}
+                      />
+                    )}
                     {priv && (
                       <div className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
                         {pin && !pinProblem && (
@@ -1166,6 +1204,11 @@ export default function SolicitantePage() {
                                     <p className="break-words text-sm font-semibold">
                                       {jober.display_name}
                                     </p>
+                                    {specialty && (
+                                      <p className="text-xs text-[var(--text-muted)]">
+                                        {specialty}
+                                      </p>
+                                    )}
                                     <p className="text-xs font-medium">
                                       {ratingLabel(jober)}
                                     </p>
@@ -1186,9 +1229,11 @@ export default function SolicitantePage() {
                                 <div>
                                   <p className="text-sm font-semibold">
                                     ${Number(prop.proposed_price).toFixed(2)} MXN
-                                    {prop.proposed_window
-                                      ? ` · ${prop.proposed_window}`
-                                      : ""}
+                                  </p>
+                                  <p className="text-xs font-medium">
+                                    {prop.starts_at && prop.duration_minutes
+                                      ? `${slotLabel(prop.starts_at)} · ${durationLabel(prop.duration_minutes)}`
+                                      : `${prop.proposed_window ?? "Sin fecha"}${prop.status === "PENDING" ? " · falta que el Jober confirme fecha y hora" : ""}`}
                                   </p>
                                   <p className="text-xs text-[var(--text-muted)]">
                                     {prop.message}
