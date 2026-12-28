@@ -46,7 +46,7 @@ export function DisputeButton({ requestId, onOpened }: DisputeButtonProps) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+        className="self-start text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
       >
         Reportar problema / disputa
       </button>

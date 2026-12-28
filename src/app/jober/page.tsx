@@ -3,6 +3,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import {
+  CancelRequestButton,
+  CancellationNotice,
+  type CancellationInfo,
+} from "@/components/CancelRequest";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JobEvidenceBox } from "@/components/JobEvidenceBox";
@@ -27,7 +32,7 @@ interface JoberProfile {
   alcaldia: string | null;
 }
 
-interface RequestRow {
+interface RequestRow extends CancellationInfo {
   id: string;
   title: string;
   description: string;
@@ -122,14 +127,14 @@ export default function JoberPage() {
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .in("status", ["OPEN", "QUOTED"])
             .order("created_at", { ascending: false }),
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, preferred_window, assigned_jober_id, requester_id, specialty_id, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .eq("assigned_jober_id", joberRow.id)
             .order("created_at", { ascending: false }),
@@ -261,7 +266,7 @@ export default function JoberPage() {
     }
 
     setQuoteFor(null);
-    setMessage("Propuesta enviada al Solicitante.");
+    setMessage("Propuesta enviada al Cliente.");
     await loadData();
   }
 
@@ -270,7 +275,7 @@ export default function JoberPage() {
     setMessage(null);
     const entered = (pinInputs[requestId] || "").trim();
     if (!entered || entered.length !== 4) {
-      setError("Ingresa el PIN de 4 dígitos que te dictó el Solicitante.");
+      setError("Ingresa el PIN de 4 dígitos que te dictó el Cliente.");
       return;
     }
     const backend = getBackendClient();
@@ -284,7 +289,7 @@ export default function JoberPage() {
     }
     if (!ok) {
       setError(
-        "PIN incorrecto. Verifica los 4 dígitos con el Solicitante; tienes 5 intentos en total.",
+        "PIN incorrecto. Verifica los 4 dígitos con el Cliente; tienes 5 intentos en total.",
       );
       return;
     }
@@ -304,6 +309,12 @@ export default function JoberPage() {
       return;
     }
     setMessage("Trabajo marcado como finalizado. Esperando confirmación de pago.");
+    await loadData();
+  }
+
+  async function handleCancelled() {
+    setError(null);
+    setMessage("Cancelación registrada.");
     await loadData();
   }
 
@@ -549,6 +560,9 @@ export default function JoberPage() {
                         <strong>{priv.exact_address}</strong>
                       </div>
                     )}
+                    {req.status === "CANCELLED" && (
+                      <CancellationNotice info={req} />
+                    )}
                     {req.status === "ACCEPTED" && (
                       <div className="flex flex-wrap items-center gap-2 pt-2">
                         <input
@@ -624,6 +638,13 @@ export default function JoberPage() {
                               onOpened={loadData}
                             />
                           )}
+                        {req.status === "ACCEPTED" && (
+                          <CancelRequestButton
+                            requestId={req.id}
+                            assigned
+                            onCancelled={handleCancelled}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
