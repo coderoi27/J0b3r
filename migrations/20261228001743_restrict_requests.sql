@@ -30,7 +30,7 @@ alter table public.service_requests
     and approx_lng = round(approx_lng::numeric, 2)::double precision
   );
 
--- 2. PIN de trabajos aceptados con el frontend anterior entre las dos fases.
+-- 2. PIN. Los trabajos ya iniciados conservan el suyo como registro.
 insert into public.request_arrival_codes (request_id, pin_code, expires_at, verified_at)
 select sr.id,
        case when pd.arrival_pin ~ '^[0-9]{4}$' then pd.arrival_pin else private.new_arrival_pin() end,
@@ -38,9 +38,14 @@ select sr.id,
        case when sr.status in ('IN_PROGRESS', 'PENDING_PAYMENT') then sr.updated_at end
 from public.service_requests sr
 left join public.service_request_private_details pd on pd.request_id = sr.id
-where sr.status in ('ACCEPTED', 'IN_PROGRESS', 'PENDING_PAYMENT', 'DISPUTED')
+where sr.status in ('IN_PROGRESS', 'PENDING_PAYMENT', 'DISPUTED')
   and sr.assigned_jober_id is not null
 on conflict (request_id) do nothing;
+
+-- Los que esperan al Jober reciben uno nuevo: el Jober asignado podía leer el anterior.
+select private.issue_arrival_code(sr.id)
+from public.service_requests sr
+where sr.status = 'ACCEPTED' and sr.assigned_jober_id is not null;
 
 alter table public.service_request_private_details drop column arrival_pin;
 
