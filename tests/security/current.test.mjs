@@ -1,0 +1,461 @@
+// Base vacía + todas las migraciones: ataques SEG-01 a SEG-12, flujo completo, concurrencia y PIN.
+import assert from "node:assert/strict";
+import { before, describe, test } from "node:test";
+import { anon, denied, intact, ok, one, signIn, signUp, signUpRaw } from "./api.mjs";
+
+let c1, c2, j1, j2, tercero, admin;
+let specialty;
+const EXACT = { lat: 19.4187654, lng: -99.1623456 };
+
+const newRequest = (client, title = "Fuga de prueba") =>
+  ok(
+    client.rpc("create_request", {
+      p_specialty_id: specialty,
+      p_title: title,
+      p_description: "Dato ficticio",
+      p_severity: "MEDIUM",
+      p_approx_zone: "Colonia Ficticia",
+      p_alcaldia: "Cuauhtémoc",
+      p_exact_address: "Calle Inventada 123",
+      p_exact_lat: EXACT.lat,
+      p_exact_lng: EXACT.lng,
+    }),
+  );
+const propose = async (jober, requestId, price = 500) =>
+  (
+    await one(
+      jober.insert("proposals", { request_id: requestId, jober_id: jober.joberId, proposed_price: price }),
+    )
+  ).id;
+const accept = (client, requestId, proposalId) =>
+  client.rpc("accept_proposal", { p_request_id: requestId, p_proposal_id: proposalId });
+const request = (client, id) => client.get(`service_requests?id=eq.${id}`);
+const status = async (client, id) => (await one(request(client, id))).status;
+const pinOf = async (client, id) =>
+  (await one(client.get(`request_arrival_codes?request_id=eq.${id}`))).pin_code;
+const wrong = (pin) => (pin === "0000" ? "1111" : "0000");
+const verify = (jober, id, pin) => jober.rpc("verify_arrival_pin", { p_request_id: id, p_pin: pin });
+
+// Lleva una solicitud de c1 con j1 hasta el estado indicado.
+async function jobAt(target) {
+  const id = await newRequest(c1);
+  if (target === "OPEN") return id;
+  await ok(accept(c1, id, await propose(j1, id)));
+  if (target === "ACCEPTED") return id;
+  assert.equal(await ok(verify(j1, id, await pinOf(c1, id))), true);
+  if (target === "IN_PROGRESS") return id;
+  await ok(j1.rpc("finish_job", { p_request_id: id }));
+  if (target === "PENDING_PAYMENT") return id;
+  await ok(c1.rpc("confirm_payment", { p_request_id: id }));
+  assert.equal(await ok(j1.rpc("confirm_payment", { p_request_id: id })), "COMPLETED");
+  return id;
+}
+
+before(async () => {
+  [c1, c2, j1, j2, tercero, admin] = await Promise.all(
+    ["cliente1", "cliente2", "jober1", "jober2", "tercero", "admin"].map(signUp),
+  );
+  assert.equal(await ok(admin.rpc("bootstrap_first_admin", { p_full_name: "Admin Ficticio" })), true);
+  for (const [user, role] of [[c1, "REQUESTER"], [c2, "REQUESTER"], [j1, "JOBER"], [j2, "JOBER"], [tercero, "JOBER"]]) {
+    assert.equal(
+      await ok(user.rpc("complete_registration", { p_role: role, p_full_name: `Persona ${user.name}` })),
+      role,
+    );
+  }
+  for (const jober of [j1, j2, tercero]) {
+    jober.joberId = (await one(jober.get(`jober_profiles?select=id,bio&user_id=eq.${jober.id}`))).id;
+  }
+  specialty = (await ok(anon.get("service_specialties?select=id&slug=eq.plomeria")))[0].id;
+});
+
+describe("ataques", () => {
+  test("SEG-01: nadie cambia su rol ni se registra como ADMIN", async () => {
+    await intact(() => c1.get("user_profiles"), [
+      () => c1.update(`user_profiles?id=eq.${c1.id}`, { role: "ADMIN" }),
+      () => c1.insert("user_profiles?on_conflict=id", { id: c1.id, role: "ADMIN", full_name: "X" }, "resolution=merge-duplicates,return=representation"),
+      () => c1.rpc("complete_registration", { p_role: "ADMIN", p_full_name: "X" }),
+      () => c1.rpc("bootstrap_first_admin", { p_full_name: "X" }),
+      () => anon.rpc("complete_registration", { p_role: "REQUESTER", p_full_name: "X" }),
+    ]);
+    const nuevo = await signUp("atacante");
+    for (const role of ["ADMIN", "CONTRACTOR", null]) {
+      await denied(nuevo.rpc("complete_registration", { p_role: role, p_full_name: "X" }));
+    }
+    await denied(nuevo.insert("user_profiles", { id: nuevo.id, role: "ADMIN", full_name: "X" }));
+    await denied(nuevo.insert("user_profiles", { id: nuevo.id, role: "JOBER", full_name: "X", kyc_status: "VERIFIED" }));
+    assert.deepEqual(await ok(nuevo.get("user_profiles")), []);
+    // Repetir el registro con otro rol no cambia el rol guardado.
+    assert.equal(await ok(c1.rpc("complete_registration", { p_role: "JOBER", p_full_name: "X" })), "REQUESTER");
+    assert.deepEqual(await ok(c1.get(`jober_profiles?select=id&user_id=eq.${c1.id}`)), []);
+    // Un usuario común no lee perfiles ajenos; sí edita sus datos inofensivos.
+    assert.equal((await ok(c1.get("user_profiles"))).length, 1);
+    assert.equal((await one(c1.update(`user_profiles?id=eq.${c1.id}`, { colonia: "Otra" }))).colonia, "Otra");
+  });
+
+  test("SEG-02: la ubicación pública es aproximada y la exacta es privada", async () => {
+    const id = await newRequest(c1);
+    const seen = await one(request(tercero, id));
+    assert.deepEqual([seen.approx_lat, seen.approx_lng], [19.42, -99.16]);
+    assert.ok(!JSON.stringify(seen).includes("19.4187"));
+    for (const who of [tercero, c2, j1]) {
+      await denied(who.get(`service_request_private_details?request_id=eq.${id}`));
+    }
+    await denied(anon.get("service_requests"));
+    await denied(anon.get("service_request_private_details"));
+    const own = await one(c1.get(`service_request_private_details?request_id=eq.${id}`));
+    assert.deepEqual([own.exact_lat, own.exact_lng], [EXACT.lat, EXACT.lng]);
+    assert.ok(!("arrival_pin" in own));
+    await denied(c1.update(`service_requests?id=eq.${id}`, { approx_lat: EXACT.lat }));
+  });
+
+  test("SEG-03: nadie se verifica a sí mismo ni sube documentos", async () => {
+    await intact(() => j2.get("user_profiles"), [
+      () => j2.update(`user_profiles?id=eq.${j2.id}`, { kyc_status: "VERIFIED" }),
+      () => j2.update(`user_profiles?id=eq.${j2.id}`, { avg_rating: 5, rating_count: 999 }),
+      () => j2.insert("verification_records", { user_id: j2.id, id_front_key: "x", selfie_key: "x" }),
+    ]);
+    const record = await ok(j2.rpc("submit_demo_identity"));
+    await intact(() => j2.get(`verification_records?id=eq.${record}`), [
+      () => j2.update(`verification_records?id=eq.${record}`, { status: "VERIFIED" }),
+      () => j2.rpc("review_identity", { p_record_id: record, p_decision: "VERIFIED" }),
+      () => anon.rpc("review_identity", { p_record_id: record, p_decision: "VERIFIED" }),
+      () => admin.update(`verification_records?id=eq.${record}`, { status: "VERIFIED" }),
+      () => j2.rpc("submit_demo_identity"),
+    ]);
+    assert.equal((await one(j2.get("user_profiles"))).kyc_status, "PENDING_REVIEW");
+    await denied(tercero.get(`verification_records?id=eq.${record}`));
+    // Admin actualiza el expediente y el perfil a la vez.
+    await ok(admin.rpc("review_identity", { p_record_id: record, p_decision: "VERIFIED" }));
+    const reviewed = await one(j2.get("verification_records"));
+    assert.deepEqual([reviewed.status, reviewed.reviewed_by, reviewed.is_demo], ["VERIFIED", admin.id, true]);
+    assert.equal((await one(j2.get("user_profiles"))).kyc_status, "VERIFIED");
+  });
+
+  test("SEG-04: el Jober no toca su reputación y su base no es legible", async () => {
+    const mine = `jober_profiles?user_id=eq.${j1.id}`;
+    const forbidden = {
+      avg_rating: 5, rating_count: 999, xp_points: 9999, experience_level: "MAESTRO", completed_jobs: 99,
+      is_new_verified: true, is_featured: true, is_demo: true, base_lat: 1, base_lng: 1, max_active_jobs: 99,
+    };
+    const cols = "display_name,bio,avg_rating,rating_count,xp_points,experience_level,completed_jobs,is_new_verified,is_featured,is_demo,max_active_jobs";
+    await intact(
+      () => j1.get(`${mine}&select=${cols}`),
+      Object.entries(forbidden).map(([k, v]) => () => j1.update(`${mine}&select=id`, { [k]: v })),
+    );
+    await denied(tercero.update(`${mine}&select=id`, { bio: "ajeno" }));
+    await denied(c1.insert("jober_profiles?select=id", { user_id: c1.id, display_name: "X", avg_rating: 5 }));
+    for (const who of [anon, tercero, j1]) {
+      await denied(who.get(`${mine}&select=base_lat,base_lng`), /permission denied/);
+    }
+    const edited = await one(
+      j1.update(`${mine}&select=bio,is_available,service_radius_km`, { bio: "Bio ficticia", is_available: true, service_radius_km: 8 }),
+    );
+    assert.equal(edited.bio, "Bio ficticia");
+    assert.equal((await ok(anon.get(`${mine}&select=display_name`))).length, 1);
+  });
+
+  test("SEG-05: solo las partes reseñan, una vez y con el trabajo completado", async () => {
+    const review = (who, id, extra = {}) =>
+      who.rpc("submit_review", { p_request_id: id, p_rating: 5, p_comment: "", p_badge_tags: [], ...extra });
+    const open = await jobAt("IN_PROGRESS");
+    await denied(review(c1, open), /completado/);
+    const id = await jobAt("COMPLETED");
+    for (const who of [tercero, c2, anon]) await denied(review(who, id));
+    for (const who of [tercero, c1]) {
+      await denied(
+        who.insert("reviews", {
+          request_id: id, author_id: who.id, target_id: j1.id, direction: "REQUESTER_TO_JOBER", rating: 5, badge_tags: ["TRUST"],
+        }),
+      );
+    }
+    await denied(review(c1, id, { p_badge_tags: ["GOOD_MANNER"] }), /Etiqueta/);
+    await denied(review(c1, id, { p_badge_tags: [null] }), /Etiqueta/);
+    await denied(review(j1, id, { p_badge_tags: ["TRUST"] }), /Etiqueta/);
+    await denied(review(c1, id, { p_rating: 6 }));
+    for (const [fn, arg] of [["process_review_pair", "p_request_id"], ["issue_arrival_code", "p_request_id"], ["refresh_store_rating", "p_store_id"]]) {
+      const res = await denied(tercero.rpc(fn, { [arg]: id }));
+      assert.equal(res.status, 404);
+    }
+    assert.deepEqual(await ok(admin.get(`reviews?request_id=eq.${id}`)), []);
+    await ok(review(c1, id, { p_rating: 4 }));
+    await denied(review(c1, id), /Ya enviaste/);
+    const saved = await one(c1.get(`reviews?request_id=eq.${id}`));
+    assert.deepEqual([saved.target_id, saved.direction, saved.rating, saved.is_published], [j1.id, "REQUESTER_TO_JOBER", 4, false]);
+    assert.deepEqual(await ok(j1.get(`reviews?request_id=eq.${id}`)), [], "la reseña ciega no se ve antes de tiempo");
+  });
+
+  test("SEG-06: solo el Cliente dueño lee el PIN, que nace al aceptar", async () => {
+    const id = await newRequest(c1);
+    assert.deepEqual(await ok(c1.get(`request_arrival_codes?request_id=eq.${id}`)), []);
+    await ok(accept(c1, id, await propose(j1, id)));
+    await intact(() => c1.get(`request_arrival_codes?request_id=eq.${id}`), [
+      () => j1.get(`request_arrival_codes?request_id=eq.${id}`),
+      () => tercero.get(`request_arrival_codes?request_id=eq.${id}`),
+      () => admin.get(`request_arrival_codes?request_id=eq.${id}`),
+      () => anon.get("request_arrival_codes"),
+      () => j1.get(`service_request_private_details?select=arrival_pin&request_id=eq.${id}`),
+      () => c1.update(`request_arrival_codes?request_id=eq.${id}`, { attempts: 0, pin_code: "1234" }),
+    ]);
+    const code = await one(c1.get(`request_arrival_codes?request_id=eq.${id}`));
+    assert.match(code.pin_code, /^\d{4}$/);
+    assert.ok(new Date(code.expires_at) > new Date());
+    await denied(verify(tercero, id, code.pin_code), /No autorizado/);
+    await denied(verify(c1, id, code.pin_code), /No autorizado/);
+    // La dirección sí se libera al Jober asignado.
+    await one(j1.get(`service_request_private_details?request_id=eq.${id}`));
+    assert.equal(await status(c1, id), "ACCEPTED");
+  });
+
+  test("SEG-07: no se salta ningún estado", async () => {
+    const id = await jobAt("ACCEPTED");
+    await intact(() => request(c1, id), [
+      () => j1.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
+      () => c1.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
+      () => admin.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
+      () => j1.rpc("finish_job", { p_request_id: id }),
+      () => j1.rpc("confirm_payment", { p_request_id: id }),
+      () => c1.rpc("confirm_payment", { p_request_id: id }),
+      () => tercero.rpc("open_dispute", { p_request_id: id, p_reason: "x" }),
+      () => c1.insert("disputes", { request_id: id, opened_by_id: c1.id, reason: "x" }),
+    ]);
+    for (const [status, extra] of [["COMPLETED", {}], ["ACCEPTED", { assigned_jober_id: j1.joberId }], ["OPEN", {}]]) {
+      await denied(
+        c1.insert("service_requests", {
+          requester_id: c1.id, specialty_id: specialty, title: "x", description: "x", approx_zone: "x", status, ...extra,
+        }),
+      );
+    }
+    await denied(j1.rpc("create_request", {
+      p_specialty_id: specialty, p_title: "x", p_description: "x", p_severity: "LOW", p_approx_zone: "x", p_alcaldia: "x", p_exact_address: "x",
+    }), /Cliente/);
+    const running = await jobAt("IN_PROGRESS");
+    for (const who of [c1, j2, tercero]) await denied(who.rpc("finish_job", { p_request_id: running }));
+    assert.equal(await status(c1, running), "IN_PROGRESS");
+  });
+
+  test("SEG-08: nadie edita una propuesta y solo se crean propias y válidas", async () => {
+    const id = await newRequest(c1);
+    const proposal = await propose(j1, id, 700);
+    await intact(() => c1.get(`proposals?id=eq.${proposal}`), [
+      () => c1.update(`proposals?id=eq.${proposal}`, { proposed_price: 1 }),
+      () => j1.update(`proposals?id=eq.${proposal}`, { proposed_price: 9999 }),
+      () => admin.update(`proposals?id=eq.${proposal}`, { proposed_price: 1 }),
+      () => j1.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1, status: "ACCEPTED" }),
+      () => j2.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1 }),
+      () => c2.insert("proposals", { request_id: id, jober_id: j1.joberId, proposed_price: 1 }),
+      () => j2.get(`proposals?id=eq.${proposal}`),
+    ]);
+    const closed = await jobAt("ACCEPTED");
+    await denied(j2.insert("proposals", { request_id: closed, jober_id: j2.joberId, proposed_price: 1 }));
+    assert.equal((await ok(c1.get(`proposals?request_id=eq.${closed}`))).length, 1);
+  });
+
+  test("SEG-09: cada parte confirma solo su lado del pago", async () => {
+    const id = await jobAt("PENDING_PAYMENT");
+    await denied(j1.rpc("confirm_payment", { p_request_id: id }), /aún no registra/);
+    for (const who of [tercero, c2, admin, anon]) await denied(who.rpc("confirm_payment", { p_request_id: id }));
+    await denied(c1.insert("payment_receipts", { request_id: id, payer_id: c1.id, payee_id: j2.id, amount: 1 }));
+    assert.equal(await ok(c1.rpc("confirm_payment", { p_request_id: id, p_amount: 500 })), "PENDING_PAYMENT");
+    // Repetir su propia confirmación no cierra el trabajo ni cambia el monto.
+    assert.equal(await ok(c1.rpc("confirm_payment", { p_request_id: id, p_amount: 1 })), "PENDING_PAYMENT");
+    const receipt = `payment_receipts?request_id=eq.${id}`;
+    await intact(() => c1.get(receipt), [
+      () => c1.update(receipt, { status: "CONFIRMED", jober_confirmed_at: new Date().toISOString() }),
+      () => c1.update(receipt, { amount: 1 }),
+      () => c1.update(receipt, { payee_id: j2.id }),
+      () => j1.update(receipt, { receipt_key: "x" }),
+      () => tercero.get(receipt),
+    ]);
+    const row = await one(c1.get(receipt));
+    assert.deepEqual([row.payer_id, row.payee_id, row.amount, row.jober_confirmed_at], [c1.id, j1.id, 500, null]);
+    // El Cliente adjunta la imagen una sola vez.
+    await one(c1.update(receipt, { receipt_key: "imagen-ficticia" }));
+    await denied(c1.update(receipt, { receipt_key: "otra" }));
+    assert.equal(await status(c1, id), "PENDING_PAYMENT");
+  });
+
+  test("SEG-10: el chat es solo del Cliente dueño y el Jober asignado", async () => {
+    const id = await jobAt("ACCEPTED");
+    const say = (who, sender = who) =>
+      who.insert("job_messages", { request_id: id, sender_id: sender.id, body: "Hola", is_pre_acceptance: false });
+    await ok(say(c1));
+    await ok(say(j1));
+    await intact(() => c1.get(`job_messages?request_id=eq.${id}&order=created_at`), [
+      ...[tercero, j2, c2, admin].flatMap((who) => [() => say(who), () => who.get(`job_messages?request_id=eq.${id}`)]),
+      () => j1.insert("job_messages", { request_id: id, sender_id: c1.id, body: "suplantado" }),
+      () => anon.get("job_messages"),
+    ]);
+    // En una solicitud abierta, un Jober sin asignar tampoco escribe.
+    const open = await newRequest(c1);
+    await denied(j1.insert("job_messages", { request_id: open, sender_id: j1.id, body: "x" }));
+    assert.equal((await ok(j1.get(`job_messages?request_id=eq.${id}`))).length, 2);
+  });
+
+  test("SEG-11: una solicitud cerrada no se reasigna", async () => {
+    const id = await newRequest(c1);
+    const [p1, p2] = [await propose(j1, id), await propose(j2, id)];
+    const other = await newRequest(c1);
+    await denied(accept(c1, other, p1), /disponible/);
+    for (const who of [c2, j1, tercero, admin, anon]) await denied(accept(who, id, p1));
+    await ok(accept(c1, id, p1));
+    await intact(() => request(c1, id), [
+      () => accept(c1, id, p2),
+      () => accept(c1, id, p1),
+      () => c1.update(`service_requests?id=eq.${id}`, { assigned_jober_id: j2.joberId }),
+    ]);
+    const done = await jobAt("COMPLETED");
+    await intact(() => request(c1, done), [
+      () => c1.update(`service_requests?id=eq.${done}`, { assigned_jober_id: j2.joberId, status: "ACCEPTED" }),
+      () => c1.rpc("open_dispute", { p_request_id: done, p_reason: "x" }),
+    ]);
+  });
+
+  test("SEG-12: tiendas, reseñas propias y reclamos", async () => {
+    const base = { name: "Tienda Ficticia", address: "Calle Inventada 1", colonia: "X", alcaldia: "X" };
+    for (const extra of [{}, { owner_id: c1.id }, { avg_rating: 5, rating_count: 999 }, { is_claimed: true }]) {
+      await denied(c1.insert("stores", { ...base, ...extra }));
+    }
+    const store = (await one(admin.insert("stores", base))).id;
+    const path = `stores?id=eq.${store}`;
+    const claims = [];
+    for (const who of [c1, c2]) {
+      await denied(who.insert("store_claim_requests", { store_id: store, requester_id: who.id, status: "APPROVED" }));
+      claims.push((await one(who.insert("store_claim_requests", { store_id: store, requester_id: who.id, business_proof: "Ficticia" }))).id);
+    }
+    // c1 reseña antes de ser dueño: su voto dejará de contar.
+    await one(c1.insert("store_reviews", { store_id: store, author_id: c1.id, rating: 5 }));
+    await intact(() => anon.get(path), [
+      () => c1.rpc("approve_store_claim", { p_claim_id: claims[0] }),
+      () => c1.update(`store_claim_requests?id=eq.${claims[0]}`, { status: "APPROVED" }),
+      () => c1.update(path, { name: "Robada" }),
+    ]);
+    // Dos aprobaciones rivales a la vez: solo una gana.
+    const results = await Promise.all(claims.map((id) => admin.rpc("approve_store_claim", { p_claim_id: id })));
+    assert.equal(results.filter((r) => r.ok).length, 1);
+    const winner = results[0].ok ? c1 : c2;
+    const states = (await ok(admin.get(`store_claim_requests?store_id=eq.${store}`))).map((c) => c.status).sort();
+    assert.deepEqual(states, ["APPROVED", "REJECTED"]);
+    const row = await one(anon.get(path));
+    assert.deepEqual([row.owner_id, row.is_claimed], [winner.id, true]);
+    if (winner === c1) assert.equal(row.rating_count, 0);
+
+    await intact(() => anon.get(path), [
+      ...Object.entries({ avg_rating: 5, rating_count: 999, is_claimed: false, source: "GOOGLE_PLACES", place_id: "x", is_demo: true, owner_id: c2.id })
+        .map(([k, v]) => () => winner.update(path, { [k]: v })),
+      () => admin.update(path, { avg_rating: 5 }),
+      () => tercero.update(path, { name: "Robada" }),
+      () => tercero.insert("store_reviews", { store_id: store, author_id: c1.id, rating: 1 }),
+    ]);
+    if (winner === c2) await denied(c2.insert("store_reviews", { store_id: store, author_id: c2.id, rating: 5 }));
+    else await denied(c1.insert("store_reviews", { store_id: store, author_id: c1.id, rating: 5 }));
+    // El dueño sí edita datos inofensivos.
+    assert.equal((await one(winner.update(path, { hours_text: "Lun 9-18" }))).hours_text, "Lun 9-18");
+  });
+
+  test("Otras tablas con permiso de fila completa", async () => {
+    const id = await jobAt("IN_PROGRESS");
+    const evidence = (who, extra = {}) =>
+      who.insert("job_evidences", { request_id: id, jober_id: who.joberId, specialty_id: specialty, summary: "x", ...extra });
+    await denied(evidence(tercero));
+    await denied(evidence(j1, { is_featured: true }));
+    await ok(evidence(j1));
+    await denied(j1.insert("growth_applications", { jober_id: j1.joberId, type: "TRAINING", title: "x", status: "APPROVED" }));
+    await ok(j1.insert("growth_applications", { jober_id: j1.joberId, type: "TRAINING", title: "x" }));
+  });
+});
+
+test("Flujo completo: registro, solicitud, propuestas, PIN, término, pago y reseñas", async () => {
+  // Registro interrumpido: la cuenta existe sin perfil y se retoma con la misma contraseña.
+  await signUp("cliente-flujo");
+  const again = await signUpRaw("cliente-flujo");
+  assert.equal(again.ok, false);
+  const cliente = await signIn("cliente-flujo");
+  await ok(cliente.rpc("complete_registration", { p_role: "REQUESTER", p_full_name: "Cliente Flujo" }));
+  const jober = await signUp("jober-flujo");
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await ok(jober.rpc("complete_registration", { p_role: "JOBER", p_full_name: "Jober Flujo" })), "JOBER");
+  }
+  const profile = await one(jober.get(`jober_profiles?select=id,bio&user_id=eq.${jober.id}`));
+  assert.equal(profile.bio, "");
+  jober.joberId = profile.id;
+
+  const id = await newRequest(cliente);
+  const created = await one(request(cliente, id));
+  assert.deepEqual([created.status, created.commission_rate], ["OPEN", 0]);
+  const [p1, p2] = [await propose(jober, id, 400), await propose(j2, id, 450)];
+  await ok(accept(cliente, id, p1));
+  const states = Object.fromEntries((await ok(cliente.get(`proposals?request_id=eq.${id}`))).map((p) => [p.id, p.status]));
+  assert.deepEqual(states, { [p1]: "ACCEPTED", [p2]: "REJECTED" });
+
+  const pin = await pinOf(cliente, id);
+  assert.equal(await ok(verify(jober, id, wrong(pin))), false);
+  assert.equal((await one(cliente.get(`request_arrival_codes?request_id=eq.${id}`))).attempts, 1);
+  assert.equal(await ok(verify(jober, id, pin)), true);
+  assert.equal(await status(cliente, id), "IN_PROGRESS");
+
+  // Disputa: vuelve al estado previo sin saltarse pasos.
+  const dispute = await ok(jober.rpc("open_dispute", { p_request_id: id, p_reason: "Duda", p_details: "Ficticia" }));
+  await denied(jober.rpc("finish_job", { p_request_id: id }));
+  for (const who of [cliente, jober]) {
+    await denied(who.rpc("resolve_dispute", { p_dispute_id: dispute, p_outcome: "RESUME", p_resolution: "x" }));
+  }
+  await denied(admin.rpc("resolve_dispute", { p_dispute_id: dispute, p_outcome: "COMPLETED", p_resolution: "x" }));
+  assert.equal(
+    await ok(admin.rpc("resolve_dispute", { p_dispute_id: dispute, p_outcome: "RESUME", p_resolution: "Aclarado" })),
+    "IN_PROGRESS",
+  );
+
+  await ok(jober.rpc("finish_job", { p_request_id: id }));
+  assert.equal(await ok(cliente.rpc("confirm_payment", { p_request_id: id, p_amount: 400, p_method: "CASH" })), "PENDING_PAYMENT");
+  assert.equal(await ok(jober.rpc("confirm_payment", { p_request_id: id })), "COMPLETED");
+
+  // Reseñas simultáneas: ambas se publican y la reputación se calcula una vez.
+  await Promise.all([
+    ok(cliente.rpc("submit_review", { p_request_id: id, p_rating: 4, p_badge_tags: ["TRUST", "TRUST", "SPEED"] })),
+    ok(jober.rpc("submit_review", { p_request_id: id, p_rating: 5, p_badge_tags: ["GOOD_MANNER"] })),
+  ]);
+  const reviews = await ok(cliente.get(`reviews?request_id=eq.${id}`));
+  assert.deepEqual(reviews.map((r) => r.is_published), [true, true]);
+  const rep = await one(jober.get(`jober_profiles?select=avg_rating,rating_count,completed_jobs,xp_points&id=eq.${jober.joberId}`));
+  assert.deepEqual(rep, { avg_rating: 4, rating_count: 1, completed_jobs: 1, xp_points: 50 });
+  const badges = (await ok(jober.get(`jober_badges?jober_id=eq.${jober.joberId}`))).map((b) => b.badge_code).sort();
+  assert.deepEqual(badges, ["SPEED", "TRUST"]);
+});
+
+test("Dos aceptaciones simultáneas: solo una gana (10 rondas)", async () => {
+  // Dos sesiones distintas del mismo Cliente, cada una con su propia petición en paralelo.
+  const otherSession = await signIn("cliente1");
+  for (let round = 0; round < 10; round++) {
+    const id = await newRequest(c1);
+    const proposals = [await propose(j1, id), await propose(j2, id)];
+    const results = await Promise.all([accept(c1, id, proposals[0]), accept(otherSession, id, proposals[1])]);
+    assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+    const winner = results[0].ok ? 0 : 1;
+    const row = await one(request(c1, id));
+    assert.deepEqual(
+      [row.status, row.accepted_proposal_id, row.assigned_jober_id],
+      ["ACCEPTED", proposals[winner], [j1, j2][winner].joberId],
+    );
+    const states = (await ok(c1.get(`proposals?request_id=eq.${id}`))).map((p) => p.status).sort();
+    assert.deepEqual(states, ["ACCEPTED", "REJECTED"]);
+  }
+});
+
+test("Cinco PIN incorrectos bloquean el sexto, aunque sea correcto", async () => {
+  const id = await jobAt("ACCEPTED");
+  const pin = await pinOf(c1, id);
+  // Simultáneos a propósito: el contador no debe perder intentos.
+  const tries = await Promise.all(Array.from({ length: 5 }, () => verify(j1, id, wrong(pin))));
+  assert.deepEqual(tries.map((t) => t.data), [false, false, false, false, false]);
+  await denied(verify(j1, id, pin), /bloqueado/);
+  assert.equal(await status(c1, id), "ACCEPTED");
+  assert.equal((await one(c1.get(`request_arrival_codes?request_id=eq.${id}`))).attempts, 5);
+
+  // Salida prevista: una disputa resuelta por Admin emite otro PIN.
+  const dispute = await ok(c1.rpc("open_dispute", { p_request_id: id, p_reason: "PIN bloqueado" }));
+  assert.equal(
+    await ok(admin.rpc("resolve_dispute", { p_dispute_id: dispute, p_outcome: "RESUME", p_resolution: "Nuevo PIN" })),
+    "ACCEPTED",
+  );
+  assert.equal(await ok(verify(j1, id, await pinOf(c1, id))), true);
+});
