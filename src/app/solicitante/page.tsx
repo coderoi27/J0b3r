@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AddressPicker } from "@/components/AddressPicker";
+import {
+  CancelRequestButton,
+  CancellationNotice,
+  type CancellationInfo,
+} from "@/components/CancelRequest";
 import { DisputeButton } from "@/components/DisputeButton";
 import { JobChat } from "@/components/JobChat";
 import { JoberLogo } from "@/components/JoberLogo";
@@ -22,6 +27,14 @@ import {
   QUICK_NEEDS,
   SEASONAL_SUGGESTIONS,
 } from "@/lib/home-feed";
+import {
+  JOBER_SUMMARY_COLUMNS,
+  type JoberSummary,
+  initialsOf,
+  jobsLabel,
+  ratingLabel,
+  zoneLabel,
+} from "@/lib/jober";
 
 interface Specialty {
   id: string;
@@ -38,7 +51,7 @@ interface ProposalRow {
   status: string;
 }
 
-interface RequestRow {
+interface RequestRow extends CancellationInfo {
   id: string;
   title: string;
   description: string;
@@ -56,14 +69,38 @@ interface PrivateDetail {
   exact_address: string;
 }
 
+const PROPOSAL_LABELS: Record<string, string> = {
+  PENDING: "Pendiente",
+  ACCEPTED: "Aceptada",
+  REJECTED: "Rechazada",
+};
+
+interface ArrivalPin {
+  code: string;
+  // Motivo por el que ya no sirve; null si sigue vigente.
+  problem: "bloqueado" | "caducado" | null;
+}
+
+function DemoTag() {
+  return (
+    <span className="shrink-0 rounded-md border border-amber-600/50 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+      Demo
+    </span>
+  );
+}
+
 export default function SolicitantePage() {
   const router = useRouter();
   const [tab, setTab] = useState<"inicio" | "solicitar" | "trabajos" | "perfil">(
-    "inicio",
+    // El perfil de un Jober regresa a /solicitante#trabajos.
+    () =>
+      typeof window !== "undefined" && window.location.hash === "#trabajos"
+        ? "trabajos"
+        : "inicio",
   );
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState<string | null>(null);
-  const [userName, setUserName] = useState("Solicitante");
+  const [userName, setUserName] = useState("Cliente");
   const [userColonia, setUserColonia] = useState("Roma Norte");
   const [userAlcaldia, setUserAlcaldia] = useState("Cuauhtémoc");
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
@@ -72,7 +109,10 @@ export default function SolicitantePage() {
   const [privateDetails, setPrivateDetails] = useState<
     Record<string, PrivateDetail>
   >({});
-  const [arrivalPins, setArrivalPins] = useState<Record<string, string>>({});
+  const [arrivalPins, setArrivalPins] = useState<Record<string, ArrivalPin>>(
+    {},
+  );
+  const [jobers, setJobers] = useState<Record<string, JoberSummary>>({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -122,7 +162,7 @@ export default function SolicitantePage() {
           backend
             .from("service_requests")
             .select(
-              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, assigned_jober_id, created_at",
+              "id, title, description, severity, approx_zone, alcaldia, search_tier, status, assigned_jober_id, created_at, cancel_reason, cancelled_by_role, cancelled_at",
             )
             .eq("requester_id", uid)
             .order("created_at", { ascending: false }),
@@ -163,10 +203,25 @@ export default function SolicitantePage() {
             .in("request_id", ids),
           backend
             .from("request_arrival_codes")
-            .select("request_id, pin_code")
+            .select("request_id, pin_code, attempts, expires_at")
             .in("request_id", ids),
         ]);
-        setProposals((props ?? []) as ProposalRow[]);
+        const propList = (props ?? []) as ProposalRow[];
+        setProposals(propList);
+        if (propList.length > 0) {
+          const { data: joberRows } = await backend
+            .from("jober_profiles")
+            .select(JOBER_SUMMARY_COLUMNS)
+            .in("id", [...new Set(propList.map((p) => p.jober_id))]);
+          setJobers(
+            Object.fromEntries(
+              ((joberRows ?? []) as unknown as JoberSummary[]).map((j) => [
+                j.id,
+                j,
+              ]),
+            ),
+          );
+        }
         const map: Record<string, PrivateDetail> = {};
         for (const p of (privs ?? []) as PrivateDetail[]) {
           map[p.request_id] = p;
@@ -174,9 +229,25 @@ export default function SolicitantePage() {
         setPrivateDetails(map);
         setArrivalPins(
           Object.fromEntries(
-            ((codes ?? []) as { request_id: string; pin_code: string }[]).map(
-              (c) => [c.request_id, c.pin_code],
-            ),
+            (
+              (codes ?? []) as {
+                request_id: string;
+                pin_code: string;
+                attempts: number;
+                expires_at: string;
+              }[]
+            ).map((c): [string, ArrivalPin] => [
+              c.request_id,
+              {
+                code: c.pin_code,
+                problem:
+                  c.attempts >= 5
+                    ? "bloqueado"
+                    : new Date(c.expires_at) <= new Date()
+                      ? "caducado"
+                      : null,
+              },
+            ]),
           ),
         );
 
@@ -287,6 +358,27 @@ export default function SolicitantePage() {
     await loadData();
   }
 
+  async function handleRenewPin(requestId: string) {
+    setError(null);
+    setMessage(null);
+    const { error: rpcErr } = await getBackendClient().rpc(
+      "renew_arrival_code",
+      { p_request_id: requestId },
+    );
+    if (rpcErr) {
+      setError(rpcErr.message);
+    } else {
+      setMessage("Generamos otro PIN. Díctaselo al Jober cuando llegue.");
+    }
+    await loadData();
+  }
+
+  async function handleCancelled() {
+    setError(null);
+    setMessage("Cancelación registrada.");
+    await loadData();
+  }
+
   async function handleSignOut() {
     const backend = getBackendClient();
     await backend.auth.signOut();
@@ -300,6 +392,7 @@ export default function SolicitantePage() {
       r.status === "ACCEPTED" ||
       r.status === "IN_PROGRESS",
   );
+  const activePin = activeRequest ? arrivalPins[activeRequest.id] : undefined;
   const activeProposalsCount = activeRequest
     ? proposals.filter((p) => p.request_id === activeRequest.id).length
     : 0;
@@ -307,7 +400,7 @@ export default function SolicitantePage() {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-sm text-[var(--text-muted)]">
-        Cargando tu portal Solicitante...
+        Cargando tu portal Cliente...
       </div>
     );
   }
@@ -366,7 +459,9 @@ export default function SolicitantePage() {
           </div>
 
           <section className="space-y-3">
-            <h2 className="text-lg font-bold">Casos de éxito en CDMX</h2>
+            <h2 className="text-lg font-bold">
+              Casos de éxito en CDMX (ejemplos de demo)
+            </h2>
             <div className="grid gap-3 sm:grid-cols-2">
               {DEMO_SUCCESS_CASES.map((item) => (
                 <div
@@ -380,6 +475,7 @@ export default function SolicitantePage() {
                     <span className="rounded-md bg-white/85 px-2 py-0.5 text-[11px] font-semibold text-[#1b2d29]">
                       {item.specialty}
                     </span>
+                    <DemoTag />
                     <span className="rounded-md bg-[#1b2d29]/80 px-2 py-0.5 text-[11px] font-semibold text-white">
                       ★ {item.rating.toFixed(1)}
                     </span>
@@ -416,7 +512,7 @@ export default function SolicitantePage() {
                 {userColonia}, {userAlcaldia}
               </p>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Zona registrada · Solicitante
+                Zona registrada · Cliente
               </p>
             </div>
           </div>
@@ -512,13 +608,13 @@ export default function SolicitantePage() {
                         : "Buscando Jobers cercanos"}
                     </p>
                   </div>
-                  {arrivalPins[activeRequest.id] && (
+                  {activePin && !activePin.problem && (
                     <div className="shrink-0 rounded-xl bg-white/15 px-3 py-2 text-center">
                       <p className="text-[10px] uppercase tracking-wide text-white/80">
                         PIN
                       </p>
                       <p className="font-mono text-lg font-bold leading-none">
-                        {arrivalPins[activeRequest.id]}
+                        {activePin.code}
                       </p>
                     </div>
                   )}
@@ -535,7 +631,9 @@ export default function SolicitantePage() {
             {/* Módulo 3: Jobers destacados con rotación y tope de agenda */}
             <section className="space-y-3">
               <div className="flex items-baseline justify-between">
-                <h2 className="text-lg font-bold">Jobers destacados</h2>
+                <h2 className="text-lg font-bold">
+                  Jobers destacados (ejemplos de demo)
+                </h2>
                 <span className="text-[11px] font-medium text-[var(--text-muted)]">
                   Rotación justa por zona
                 </span>
@@ -563,8 +661,8 @@ export default function SolicitantePage() {
                               </p>
                             </div>
                           </div>
-                          <span className="shrink-0 text-xs font-bold">
-                            ★ {j.rating.toFixed(1)}
+                          <span className="flex shrink-0 items-center gap-1.5 text-xs font-bold">
+                            <DemoTag />★ {j.rating.toFixed(1)}
                           </span>
                         </div>
                         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
@@ -604,7 +702,9 @@ export default function SolicitantePage() {
             {/* Módulo 5: Nuevos Jobers verificados (Equidad / Cold Start) */}
             <section className="space-y-3">
               <div className="flex items-baseline justify-between">
-                <h2 className="text-lg font-bold">Talento en ascenso</h2>
+                <h2 className="text-lg font-bold">
+                  Talento en ascenso (ejemplos de demo)
+                </h2>
                 <span className="text-[11px] font-semibold text-[var(--accent)]">
                   Nuevos verificados
                 </span>
@@ -626,6 +726,7 @@ export default function SolicitantePage() {
                         <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
                           Nuevo
                         </span>
+                        <DemoTag />
                       </div>
                       <p className="text-xs text-[var(--text-muted)]">
                         {j.specialty} · {j.colonia} · ★ {j.rating.toFixed(1)}
@@ -641,7 +742,9 @@ export default function SolicitantePage() {
 
             {/* Módulo 4: Casos de éxito (grid visual 2 columnas estilo Oakory/Trailbound) */}
             <section className="space-y-3">
-              <h2 className="text-lg font-bold">Casos de éxito recientes</h2>
+              <h2 className="text-lg font-bold">
+                Casos de éxito (ejemplos de demo)
+              </h2>
               <div className="grid gap-3 sm:grid-cols-2">
                 {DEMO_SUCCESS_CASES.map((item) => (
                   <div
@@ -655,6 +758,7 @@ export default function SolicitantePage() {
                       <span className="rounded-md bg-white/90 px-2 py-0.5 text-[11px] font-semibold text-[#1b2d29]">
                         {item.specialty}
                       </span>
+                      <DemoTag />
                       <span className="rounded-md bg-[#1b2d29]/85 px-2 py-0.5 text-[11px] font-semibold text-white">
                         ★ {item.rating.toFixed(1)}
                       </span>
@@ -891,6 +995,10 @@ export default function SolicitantePage() {
                   (p) => p.request_id === req.id,
                 );
                 const priv = privateDetails[req.id];
+                const pin =
+                  req.status === "CANCELLED" ? undefined : arrivalPins[req.id];
+                const pinProblem =
+                  req.status === "ACCEPTED" ? (pin?.problem ?? null) : null;
                 return (
                   <div
                     key={req.id}
@@ -918,16 +1026,35 @@ export default function SolicitantePage() {
                     </p>
                     {priv && (
                       <div className="rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
-                        {arrivalPins[req.id] && (
+                        {pin && !pinProblem && (
                           <>
                             <strong>PIN de llegada:</strong>{" "}
                             <span className="font-mono font-bold text-[var(--accent)]">
-                              {arrivalPins[req.id]}
+                              {pin.code}
                             </span>{" "}
                             ·{" "}
                           </>
                         )}
                         Dirección protegida: {priv.exact_address}
+                      </div>
+                    )}
+                    {req.status === "CANCELLED" && (
+                      <CancellationNotice info={req} />
+                    )}
+                    {pinProblem && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+                        <p className="text-xs font-medium">
+                          {pinProblem === "bloqueado"
+                            ? "Tu PIN se bloqueó por cinco intentos incorrectos."
+                            : "Tu PIN caducó."}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleRenewPin(req.id)}
+                          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Generar otro PIN
+                        </button>
                       </div>
                     )}
                     {(req.status === "PENDING_PAYMENT" ||
@@ -982,38 +1109,79 @@ export default function SolicitantePage() {
                         <p className="text-xs font-semibold text-[var(--text-muted)]">
                           Propuestas recibidas ({reqProps.length})
                         </p>
-                        {reqProps.map((prop) => (
-                          <div
-                            key={prop.id}
-                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3"
-                          >
-                            <div>
-                              <p className="text-sm font-semibold">
-                                ${Number(prop.proposed_price).toFixed(2)} MXN
-                                {prop.proposed_window
-                                  ? ` · ${prop.proposed_window}`
-                                  : ""}
-                              </p>
-                              <p className="text-xs text-[var(--text-muted)]">
-                                {prop.message}
-                              </p>
+                        {reqProps.map((prop) => {
+                          const jober = jobers[prop.jober_id];
+                          return (
+                            <div
+                              key={prop.id}
+                              className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-3"
+                            >
+                              {jober && (
+                                <div className="flex items-start gap-3">
+                                  <span
+                                    aria-hidden="true"
+                                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-xs font-bold text-[var(--accent)]"
+                                  >
+                                    {initialsOf(jober.display_name)}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="break-words text-sm font-semibold">
+                                      {jober.display_name}
+                                    </p>
+                                    <p className="text-xs font-medium">
+                                      {ratingLabel(jober)}
+                                    </p>
+                                    <p className="text-xs text-[var(--text-muted)]">
+                                      {jobsLabel(jober)} · {zoneLabel(jober)}
+                                    </p>
+                                  </div>
+                                  <Link
+                                    href={`/jobers/${jober.id}`}
+                                    aria-label={`Ver perfil de ${jober.display_name}`}
+                                    className="shrink-0 py-1 text-xs font-semibold text-[var(--accent)] hover:underline"
+                                  >
+                                    Ver perfil
+                                  </Link>
+                                </div>
+                              )}
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-sm font-semibold">
+                                    ${Number(prop.proposed_price).toFixed(2)} MXN
+                                    {prop.proposed_window
+                                      ? ` · ${prop.proposed_window}`
+                                      : ""}
+                                  </p>
+                                  <p className="text-xs text-[var(--text-muted)]">
+                                    {prop.message}
+                                  </p>
+                                </div>
+                                {req.status === "OPEN" ||
+                                req.status === "QUOTED" ? (
+                                  <button
+                                    onClick={() => handleAcceptProposal(prop)}
+                                    className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                                  >
+                                    Aceptar propuesta
+                                  </button>
+                                ) : (
+                                  <span className="text-xs font-semibold text-[var(--accent)]">
+                                    {PROPOSAL_LABELS[prop.status] ??
+                                      prop.status}
+                                  </span>
+                                )}
+                              </div>
                             </div>
-                            {req.status === "OPEN" ||
-                            req.status === "QUOTED" ? (
-                              <button
-                                onClick={() => handleAcceptProposal(prop)}
-                                className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                              >
-                                Aceptar propuesta
-                              </button>
-                            ) : (
-                              <span className="text-xs font-semibold text-[var(--accent)]">
-                                {prop.status}
-                              </span>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
+                    )}
+                    {["OPEN", "QUOTED", "ACCEPTED"].includes(req.status) && (
+                      <CancelRequestButton
+                        requestId={req.id}
+                        assigned={req.status === "ACCEPTED"}
+                        onCancelled={handleCancelled}
+                      />
                     )}
                   </div>
                 );
@@ -1031,7 +1199,7 @@ export default function SolicitantePage() {
                 Zona registrada: {userColonia}, {userAlcaldia}
               </p>
               <p className="text-sm text-[var(--text-muted)]">
-                Rol: Solicitante
+                Rol: Cliente
               </p>
             </div>
             {userId && <KycCard userId={userId} />}
