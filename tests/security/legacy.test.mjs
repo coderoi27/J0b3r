@@ -69,6 +69,7 @@ before(async () => {
   ids.stuckDispute = stuck.id;
   await one(admin.update(`disputes?id=eq.${stuck.id}`, { status: "RESOLVED" }));
   ids.completed = await oldAccepted("COMPLETED");
+  await oldReceipt(ids.completed, { status: "CONFIRMED", jober_confirmed_at: new Date().toISOString() });
   await ok(cliente.insert("reviews", { request_id: ids.completed, author_id: cliente.id, target_id: jober.id, direction: "REQUESTER_TO_JOBER", rating: 5 }));
   await ok(jober.insert("reviews", { request_id: ids.completed, author_id: jober.id, target_id: cliente.id, direction: "JOBER_TO_REQUESTER", rating: 4 }));
   ids.kyc = (await one(jober.insert("verification_records", { user_id: jober.id, id_front_key: "data:ficticio", selfie_key: "data:ficticio" }))).id;
@@ -79,6 +80,7 @@ test("La fase 1 aplica con datos y el frontend anterior sigue funcionando", asyn
   assert.equal((await code(ids.accepted)).pin_code, PIN);
   ids.between = await oldAccepted(); // creada y aceptada entre las dos fases
   assert.deepEqual(await ok(cliente.get(`request_arrival_codes?request_id=eq.${ids.between}`)), []);
+  assert.equal(await ok(jober.rpc("verify_arrival_pin", { p_request_id: ids.accepted, p_pin: "0000" })), false);
 });
 
 test("La fase 2 aplica con datos", () => apply((f) => f >= "20261228001742"));
@@ -92,19 +94,31 @@ test("SEG-02: ninguna coordenada exacta se pierde ni queda pública", async () =
   assert.equal(details.find((d) => d.request_id === ids.open).exact_address, "Calle Inventada 9");
 });
 
-test("SEG-06: los PIN activos se conservan y arrival_pin desaparece", async () => {
-  for (const id of [ids.accepted, ids.inProgress, ids.payment, ids.between]) {
-    assert.equal((await code(id)).pin_code, PIN);
+test("SEG-06: los trabajos ACCEPTED reciben otro PIN y arrival_pin desaparece", async () => {
+  for (const id of [ids.inProgress, ids.payment]) assert.equal((await code(id)).pin_code, PIN);
+  const renewed = await Promise.all([ids.accepted, ids.between, ids.badPin].map(code));
+  for (const c of renewed) {
+    assert.match(c.pin_code, /^\d{4}$/);
+    assert.deepEqual([c.attempts, c.verified_at], [0, null]);
   }
-  assert.match((await code(ids.badPin)).pin_code, /^\d{4}$/);
+  // Al azar, uno puede repetir el anterior (1 en 10 000); los dos a la vez, no.
+  const changed = renewed.slice(0, 2).find((c) => c.pin_code !== PIN);
+  assert.ok(changed, "el PIN heredado sigue vigente");
   assert.deepEqual(await ok(cliente.get(`request_arrival_codes?request_id=eq.${ids.open}`)), []);
   await denied(cliente.get("service_request_private_details?select=arrival_pin"), /does not exist/);
-  assert.equal(await ok(jober.rpc("verify_arrival_pin", { p_request_id: ids.accepted, p_pin: PIN })), true);
+  const verify = (p_pin) => ok(jober.rpc("verify_arrival_pin", { p_request_id: changed.request_id, p_pin }));
+  assert.equal(await verify(PIN), false);
+  assert.equal(await verify(changed.pin_code), true);
 });
 
-test("Pagos anteriores: faltaba la confirmación del Cliente, o el comprobante era ajeno", async () => {
+test("SEG-09: la confirmación heredada del Jober se anula y el pago exige a las dos partes", async () => {
   assert.equal(await status(ids.payment), "PENDING_PAYMENT");
-  assert.equal(await ok(cliente.rpc("confirm_payment", { p_request_id: ids.payment })), "COMPLETED");
+  const inherited = await one(cliente.get(`payment_receipts?request_id=eq.${ids.payment}`));
+  assert.deepEqual([inherited.jober_confirmed_at, inherited.status, inherited.amount], [null, "SUBMITTED", 300]);
+  const closed = await one(cliente.get(`payment_receipts?request_id=eq.${ids.completed}`));
+  assert.ok(closed.jober_confirmed_at && closed.status === "CONFIRMED");
+  assert.equal(await ok(cliente.rpc("confirm_payment", { p_request_id: ids.payment })), "PENDING_PAYMENT");
+  assert.equal(await ok(jober.rpc("confirm_payment", { p_request_id: ids.payment })), "COMPLETED");
   await denied(jober.rpc("confirm_payment", { p_request_id: ids.forged }), /aún no registra/);
   assert.equal(await ok(cliente.rpc("confirm_payment", { p_request_id: ids.forged })), "PENDING_PAYMENT");
   const fixed = await one(cliente.get(`payment_receipts?request_id=eq.${ids.forged}`));
