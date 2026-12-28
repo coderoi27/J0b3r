@@ -11,6 +11,7 @@ function RegistroForm() {
   const searchParams = useSearchParams();
   const initialRole =
     searchParams.get("role") === "JOBER" ? "JOBER" : "REQUESTER";
+  const completing = searchParams.get("completar") === "1";
 
   const [role, setRole] = useState<"REQUESTER" | "JOBER">(initialRole);
   const [fullName, setFullName] = useState("");
@@ -31,72 +32,80 @@ function RegistroForm() {
 
     try {
       const backend = getBackendClient();
-      const { data, error: signUpError } = await backend.auth.signUp.email({
-        email: email.trim(),
-        password,
-        name: fullName.trim(),
-      });
 
-      if (signUpError) {
-        if (signUpError.code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL") {
-          setError("Ya existe una cuenta con ese correo.");
-        } else if (signUpError.code === "PASSWORD_TOO_SHORT") {
-          setError("La contraseña debe tener al menos 8 caracteres.");
-        } else {
-          setError(signUpError.message || "No se pudo crear la cuenta.");
-        }
-        return;
-      }
-
-      const userId = data?.user?.id;
-      if (!data?.session || !userId) {
-        setNotice(
-          "Cuenta creada. Revisa tu correo para confirmarla antes de iniciar sesión.",
-        );
-        return;
-      }
-
-      // Amplify Gen 3 no permite triggers en auth."user": creamos el perfil con upsert.
-      const { error: profileError } = await backend
-        .from("user_profiles")
-        .upsert(
-          {
-            id: userId,
-            role,
-            full_name: fullName.trim(),
-            alcaldia: alcaldia.trim(),
-            colonia: colonia.trim(),
-          },
-          { onConflict: "id" },
-        );
-
-      if (profileError) {
-        setError(`Perfil: ${profileError.message}`);
-        return;
-      }
-
-      if (role === "JOBER") {
-        const { error: joberError } = await backend
-          .from("jober_profiles")
-          .upsert(
-            {
-              user_id: userId,
-              display_name: fullName.trim(),
-              bio: bio.trim() || "Jober verificado disponible en tu zona.",
-              alcaldia: alcaldia.trim(),
-              colonia: colonia.trim(),
-              is_available: true,
-            },
-            { onConflict: "user_id" },
-          );
-        if (joberError) {
-          setError(`Perfil Jober: ${joberError.message}`);
+      // Cuenta ya creada a la que solo le falta el perfil (viene de /login).
+      let hasSession = false;
+      if (completing) {
+        const {
+          data: { session },
+        } = await backend.auth.getSession();
+        if (!session?.user?.id) {
+          router.push("/login");
           return;
         }
-        router.push("/jober");
-      } else {
-        router.push("/solicitante");
+        hasSession = true;
       }
+
+      if (!hasSession) {
+        const { data, error: signUpError } = await backend.auth.signUp.email({
+          email: email.trim(),
+          password,
+          name: fullName.trim(),
+        });
+
+        if (signUpError?.code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL") {
+          // Registro a medias: con la misma contraseña se retoma donde quedó.
+          const { error: signInError } = await backend.auth.signIn.email({
+            email: email.trim(),
+            password,
+          });
+          if (signInError) {
+            setError(
+              "Ya existe una cuenta con ese correo. Si es tuya, usa la misma contraseña para terminar tu registro.",
+            );
+            return;
+          }
+        } else if (signUpError) {
+          setError(
+            signUpError.code === "PASSWORD_TOO_SHORT"
+              ? "La contraseña debe tener al menos 8 caracteres."
+              : signUpError.message || "No se pudo crear la cuenta.",
+          );
+          return;
+        } else if (!data?.session) {
+          setNotice(
+            "Cuenta creada. Revisa tu correo para confirmarla antes de iniciar sesión.",
+          );
+          return;
+        }
+      }
+
+      // El servidor crea los perfiles en una transacción y conserva el rol si ya existía.
+      const { data: savedRole, error: profileError } = await backend.rpc(
+        "complete_registration",
+        {
+          p_role: role,
+          p_full_name: fullName.trim(),
+          p_alcaldia: alcaldia.trim(),
+          p_colonia: colonia.trim(),
+          p_bio: bio.trim(),
+        },
+      );
+
+      if (profileError) {
+        setError(
+          `Tu cuenta existe, pero falta tu perfil: ${profileError.message} Vuelve a enviar el formulario para reintentar.`,
+        );
+        return;
+      }
+
+      router.push(
+        savedRole === "JOBER"
+          ? "/jober"
+          : savedRole === "ADMIN"
+            ? "/admin"
+            : "/solicitante",
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -110,7 +119,9 @@ function RegistroForm() {
 
   return (
     <div className="w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8">
-      <h1 className="text-2xl font-bold tracking-tight">Crea tu cuenta</h1>
+      <h1 className="text-2xl font-bold tracking-tight">
+        {completing ? "Termina tu registro" : "Crea tu cuenta"}
+      </h1>
       <p className="mt-1 text-sm text-[var(--text-muted)]">
         Elige cómo quieres participar en Jober.
       </p>
@@ -162,40 +173,42 @@ function RegistroForm() {
           />
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label htmlFor="email" className="block text-sm font-medium mb-1">
-              Correo electrónico
-            </label>
-            <input
-              id="email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="tu@correo.com"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
-            />
+        {!completing && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="email" className="block text-sm font-medium mb-1">
+                Correo electrónico
+              </label>
+              <input
+                id="email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="tu@correo.com"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="password"
+                className="block text-sm font-medium mb-1"
+              >
+                Contraseña (mín. 8)
+              </label>
+              <input
+                id="password"
+                type="password"
+                minLength={8}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
+              />
+            </div>
           </div>
-          <div>
-            <label
-              htmlFor="password"
-              className="block text-sm font-medium mb-1"
-            >
-              Contraseña (mín. 8)
-            </label>
-            <input
-              id="password"
-              type="password"
-              minLength={8}
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-sm outline-none focus:border-[var(--accent)]"
-            />
-          </div>
-        </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

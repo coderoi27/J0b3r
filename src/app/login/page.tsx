@@ -40,14 +40,22 @@ export default function LoginPage() {
         return;
       }
 
-      const { data: profile } = await backend
+      const { data: profile, error: profileError } = await backend
         .from("user_profiles")
         .select("role")
         .eq("id", userId)
         .maybeSingle();
 
+      if (profileError) {
+        setError(profileError.message);
+        return;
+      }
+
       const role = profile?.role;
-      if (role === "JOBER") {
+      if (!role) {
+        // La cuenta existe, pero su registro quedó a medias.
+        router.push("/registro?completar=1");
+      } else if (role === "JOBER") {
         router.push("/jober");
       } else if (role === "ADMIN") {
         router.push("/admin");
