@@ -20,6 +20,8 @@ import { KycCard } from "@/components/KycCard";
 import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
 import { ScheduleBox } from "@/components/ScheduleBox";
+import { AuthorizeEntryForm, EntryBox } from "@/components/EntryAuthorization";
+import { JobReportView } from "@/components/JobReport";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import { SAVED_ADDRESS_COLUMNS, type SavedAddress } from "@/lib/address";
 import {
@@ -43,6 +45,14 @@ import {
   zoneLabel,
 } from "@/lib/jober";
 
+import {
+  ENTRY_COLUMNS,
+  type EntryAuthorization,
+  type EntryTerms,
+  type JobReport,
+  REPORT_COLUMNS,
+  byRequest,
+} from "@/lib/job-records";
 import {
   SCHEDULE_CHANGE_COLUMNS,
   type ScheduleChange,
@@ -164,6 +174,10 @@ export default function SolicitantePage() {
   const [arrivalPins, setArrivalPins] = useState<Record<string, ArrivalPin>>(
     {},
   );
+  const [entries, setEntries] = useState<Record<string, EntryAuthorization>>({});
+  const [reports, setReports] = useState<Record<string, JobReport>>({});
+  const [entryTerms, setEntryTerms] = useState<EntryTerms | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [changes, setChanges] = useState<Record<string, ScheduleChange>>({});
   const [jobers, setJobers] = useState<Record<string, JoberSummary>>({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
@@ -251,7 +265,7 @@ export default function SolicitantePage() {
 
       if (reqList.length > 0) {
         const ids = reqList.map((r) => r.id);
-        const [{ data: props }, { data: privs }, { data: codes }, { data: pending }] =
+        const [{ data: props }, { data: privs }, { data: codes }, { data: pending }, { data: auths }, { data: reps }, { data: terms }] =
           await Promise.all([
           backend
             .from("proposals")
@@ -272,7 +286,24 @@ export default function SolicitantePage() {
             .from("schedule_changes")
             .select(SCHEDULE_CHANGE_COLUMNS)
             .eq("status", "PENDING"),
+          backend
+            .from("entry_authorizations")
+            .select(ENTRY_COLUMNS)
+            .in("request_id", ids)
+            .order("granted_at"),
+          backend
+            .from("job_reports")
+            .select(REPORT_COLUMNS)
+            .in("request_id", ids),
+          backend
+            .from("entry_terms")
+            .select("version, title, body")
+            .eq("is_current", true)
+            .maybeSingle(),
         ]);
+        setEntries(byRequest<EntryAuthorization>(auths));
+        setReports(byRequest<JobReport>(reps));
+        setEntryTerms(terms as EntryTerms | null);
         setChanges(
           Object.fromEntries(
             ((pending ?? []) as ScheduleChange[]).map((c) => [c.request_id, c]),
@@ -402,7 +433,10 @@ export default function SolicitantePage() {
     }
   }
 
-  async function handleAcceptProposal(proposal: ProposalRow) {
+  async function handleAcceptProposal(
+    proposal: ProposalRow,
+    termsVersion: string,
+  ): Promise<string | null> {
     setError(null);
     setMessage(null);
     const backend = getBackendClient();
@@ -410,17 +444,16 @@ export default function SolicitantePage() {
     const { error: reqErr } = await backend.rpc("accept_proposal", {
       p_request_id: proposal.request_id,
       p_proposal_id: proposal.id,
+      p_terms_version: termsVersion,
     });
+    if (reqErr) return reqErr.message;
 
-    if (reqErr) {
-      setError(reqErr.message);
-      return;
-    }
-
+    setAcceptingId(null);
     setMessage(
-      "Propuesta aceptada y horario reservado. Ahora el Jober asignado puede ver tu dirección exacta.",
+      "Propuesta aceptada, horario reservado e ingreso autorizado. Ahora el Jober asignado puede ver tu dirección exacta.",
     );
     await loadData();
+    return null;
   }
 
   async function handleEscalate(requestId: string) {
@@ -1056,6 +1089,19 @@ export default function SolicitantePage() {
                 const priv = privateDetails[req.id];
                 const pin =
                   req.status === "CANCELLED" ? undefined : arrivalPins[req.id];
+                const accepted = reqProps.find((p) => p.status === "ACCEPTED");
+                const factsFor = (prop?: ProposalRow) => ({
+                  jober: (prop && jobers[prop.jober_id]?.display_name) || "El Jober elegido",
+                  job: req.title,
+                  when: req.scheduled_start
+                    ? slotLabel(req.scheduled_start)
+                    : prop?.starts_at
+                      ? slotLabel(prop.starts_at)
+                      : null,
+                  address: priv
+                    ? `${priv.exact_address}${priv.unit ? ` · ${priv.unit}` : ""}`
+                    : null,
+                });
                 const pinProblem =
                   req.status === "ACCEPTED" ? (pin?.problem ?? null) : null;
                 return (
@@ -1108,6 +1154,20 @@ export default function SolicitantePage() {
                         {priv.unit ? ` · ${priv.unit}` : ""}
                       </div>
                     )}
+                    {req.assigned_jober_id && (
+                      <EntryBox
+                        role="REQUESTER"
+                        requestId={req.id}
+                        requestStatus={req.status}
+                        authorization={entries[req.id]}
+                        terms={entryTerms}
+                        facts={factsFor(accepted)}
+                        onChanged={loadData}
+                      />
+                    )}
+                    {reports[req.id] && (
+                      <JobReportView report={reports[req.id]} />
+                    )}
                     {(req.status === "OPEN" || req.status === "QUOTED") && (
                       <SearchReach
                         request={req}
@@ -1142,8 +1202,7 @@ export default function SolicitantePage() {
                           requestStatus={req.status}
                           onConfirmed={loadData}
                           defaultAmount={
-                            reqProps.find((p) => p.status === "ACCEPTED")
-                              ?.proposed_price ?? 0
+                            accepted?.proposed_price ?? 0
                           }
                         />
                       )}
@@ -1241,8 +1300,8 @@ export default function SolicitantePage() {
                                 </div>
                                 {req.status === "OPEN" ||
                                 req.status === "QUOTED" ? (
-                                  <button
-                                    onClick={() => handleAcceptProposal(prop)}
+                                  acceptingId !== prop.id && <button
+                                    onClick={() => setAcceptingId(prop.id)}
                                     className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                                   >
                                     Aceptar propuesta
@@ -1254,6 +1313,18 @@ export default function SolicitantePage() {
                                   </span>
                                 )}
                               </div>
+                              {acceptingId === prop.id &&
+                                ["OPEN", "QUOTED"].includes(req.status) && (
+                                  <AuthorizeEntryForm
+                                    terms={entryTerms}
+                                    facts={factsFor(prop)}
+                                    submitLabel="Aceptar propuesta y autorizar"
+                                    onSubmit={(version) =>
+                                      handleAcceptProposal(prop, version)
+                                    }
+                                    onCancel={() => setAcceptingId(null)}
+                                  />
+                                )}
                             </div>
                           );
                         })}

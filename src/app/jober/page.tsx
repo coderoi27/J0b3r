@@ -16,11 +16,14 @@ import {
 } from "@/components/JobAddress";
 import { JoberAreas } from "@/components/JoberAreas";
 import { JobChat } from "@/components/JobChat";
+import { EntryBox } from "@/components/EntryAuthorization";
 import { JobEvidenceBox } from "@/components/JobEvidenceBox";
 import { JoberLogo } from "@/components/JoberLogo";
 import { KycCard } from "@/components/KycCard";
 import { NotificationBell } from "@/components/NotificationBell";
 import { PaymentReceiptBox } from "@/components/PaymentReceiptBox";
+import { FinishJobForm, JobReportView } from "@/components/JobReport";
+import { MyBadges } from "@/components/MyBadges";
 import { type MyProposal, ProposalForm } from "@/components/ProposalForm";
 import { ReviewBox, type ReviewRow } from "@/components/ReviewBox";
 import { ScheduleBox } from "@/components/ScheduleBox";
@@ -30,6 +33,13 @@ import {
   STATUS_LABELS,
   getBackendClient,
 } from "@/lib/backend";
+import {
+  ENTRY_COLUMNS,
+  type EntryAuthorization,
+  type JobReport,
+  REPORT_COLUMNS,
+  byRequest,
+} from "@/lib/job-records";
 import {
   SCHEDULE_CHANGE_COLUMNS,
   type ScheduleChange,
@@ -65,12 +75,6 @@ interface RequestRow extends CancellationInfo {
   scheduled_end: string | null;
 }
 
-interface JoberBadgeRow {
-  badge_code: string;
-  status: string;
-  progress: number;
-}
-
 interface SpecialtyOption {
   id: string;
   name: string;
@@ -89,7 +93,8 @@ export default function JoberPage() {
     Record<string, PrivateDetail>
   >({});
   const [myReviews, setMyReviews] = useState<Record<string, ReviewRow>>({});
-  const [myBadges, setMyBadges] = useState<JoberBadgeRow[]>([]);
+  const [entries, setEntries] = useState<Record<string, EntryAuthorization>>({});
+  const [reports, setReports] = useState<Record<string, JobReport>>({});
   const [allSpecialties, setAllSpecialties] = useState<SpecialtyOption[]>([]);
   const [mySpecialtyIds, setMySpecialtyIds] = useState<string[]>([]);
   const [allAreas, setAllAreas] = useState<ServiceArea[]>([]);
@@ -133,7 +138,7 @@ export default function JoberPage() {
       setJober(joberRow);
       setUserId(session.user.id);
 
-      const [{ data: openReqs }, { data: myReqs }, { data: badges }, { data: specs }, { data: mySpecs }, areas, { data: myAreas }, { data: myProps }, { data: pending }] =
+      const [{ data: openReqs }, { data: myReqs }, { data: auths }, { data: reps }, { data: specs }, { data: mySpecs }, areas, { data: myAreas }, { data: myProps }, { data: pending }] =
         await Promise.all([
           backend
             .from("service_requests")
@@ -150,8 +155,13 @@ export default function JoberPage() {
             .eq("assigned_jober_id", joberRow.id)
             .order("created_at", { ascending: false }),
           backend
-            .from("jober_badges")
-            .select("badge_code, status, progress")
+            .from("entry_authorizations")
+            .select(ENTRY_COLUMNS)
+            .eq("jober_id", joberRow.id)
+            .order("granted_at"),
+          backend
+            .from("job_reports")
+            .select(REPORT_COLUMNS)
             .eq("jober_id", joberRow.id),
           backend
             .from("service_specialties")
@@ -180,7 +190,8 @@ export default function JoberPage() {
             .eq("status", "PENDING"),
         ]);
 
-      setMyBadges((badges ?? []) as JoberBadgeRow[]);
+      setEntries(byRequest<EntryAuthorization>(auths));
+      setReports(byRequest<JobReport>(reps));
       setAllSpecialties((specs ?? []) as SpecialtyOption[]);
       setMySpecialtyIds(
         ((mySpecs ?? []) as { specialty_id: string }[]).map(
@@ -335,18 +346,9 @@ export default function JoberPage() {
     await loadData();
   }
 
-  async function handleMarkFinished(requestId: string) {
+  async function handleFinished() {
     setError(null);
-    setMessage(null);
-    const backend = getBackendClient();
-    const { error: upErr } = await backend.rpc("finish_job", {
-      p_request_id: requestId,
-    });
-    if (upErr) {
-      setError(upErr.message);
-      return;
-    }
-    setMessage("Trabajo marcado como finalizado. Esperando confirmación de pago.");
+    setMessage("Trabajo terminado. Falta que ambos confirmen el pago.");
     await loadData();
   }
 
@@ -413,7 +415,13 @@ export default function JoberPage() {
             <NotificationBell
               onNew={loadData}
               onOpen={(n) =>
-                setTab(n.type === "NEW_REQUEST" || n.type === "PROPOSAL_REJECTED" ? "radar" : "trabajos")
+                setTab(
+                  n.type.startsWith("BADGE_")
+                    ? "perfil"
+                    : n.type === "NEW_REQUEST" || n.type === "PROPOSAL_REJECTED"
+                      ? "radar"
+                      : "trabajos",
+                )
               }
             />
             <button
@@ -603,6 +611,16 @@ export default function JoberPage() {
                     {req.status === "CANCELLED" && (
                       <CancellationNotice info={req} />
                     )}
+                    <EntryBox
+                      role="JOBER"
+                      requestId={req.id}
+                      requestStatus={req.status}
+                      authorization={entries[req.id]}
+                      onChanged={loadData}
+                    />
+                    {reports[req.id] && (
+                      <JobReportView report={reports[req.id]} />
+                    )}
                     {req.status === "ACCEPTED" && (
                       <div className="flex flex-wrap items-center gap-2 pt-2">
                         <input
@@ -628,12 +646,10 @@ export default function JoberPage() {
                     )}
                     {req.status === "IN_PROGRESS" && (
                       <div className="pt-2">
-                        <button
-                          onClick={() => handleMarkFinished(req.id)}
-                          className="rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          Marcar trabajo finalizado
-                        </button>
+                        <FinishJobForm
+                          requestId={req.id}
+                          onFinished={handleFinished}
+                        />
                       </div>
                     )}
                     {(req.status === "PENDING_PAYMENT" ||
@@ -734,34 +750,7 @@ export default function JoberPage() {
                   {jober.experience_level} · {jober.xp_points} XP
                 </p>
               </div>
-              <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase text-[var(--text-muted)]">
-                  Medallas obtenidas ({myBadges.length})
-                </p>
-                {myBadges.length === 0 ? (
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Aún no tienes medallas. Completa trabajos y recibe reseñas
-                    para ganarlas.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {myBadges.map((b) => (
-                      <span
-                        key={b.badge_code}
-                        className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--accent)]"
-                      >
-                        {b.badge_code === "TRUST"
-                          ? "★ Confianza"
-                          : b.badge_code === "FAIR_PRICE"
-                            ? "$ Precio Justo"
-                            : b.badge_code === "PROFESSIONAL"
-                              ? "✓ Trato Profesional"
-                              : "⚡ Rapidez"}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <MyBadges joberId={jober.id} />
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3">
               <div>

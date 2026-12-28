@@ -18,7 +18,7 @@ test("Un PIN caducado no inicia el trabajo, aunque sea correcto", async () => {
     }),
   );
   const proposal = await one(jober.insert("proposals", { request_id: id, jober_id: joberId, proposed_price: 1, starts_at: new Date(Date.now() + 1500).toISOString(), duration_minutes: 30 }));
-  await ok(cliente.rpc("accept_proposal", { p_request_id: id, p_proposal_id: proposal.id }));
+  await ok(cliente.rpc("accept_proposal", { p_request_id: id, p_proposal_id: proposal.id, p_terms_version: "DEMO-1" }));
   const { pin_code } = await one(cliente.get("request_arrival_codes"));
   await sleep(3000);
   await denied(jober.rpc("verify_arrival_pin", { p_request_id: id, p_pin: pin_code }), /caducó/);

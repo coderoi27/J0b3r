@@ -121,6 +121,9 @@ test("SEG-06: los trabajos ACCEPTED reciben otro PIN y arrival_pin desaparece", 
   assert.deepEqual(await ok(cliente.get(`request_arrival_codes?request_id=eq.${ids.open}`)), []);
   await denied(cliente.get("service_request_private_details?select=arrival_pin"), /does not exist/);
   const verify = (p_pin) => ok(jober.rpc("verify_arrival_pin", { p_request_id: changed.request_id, p_pin }));
+  // Un trabajo aceptado antes de existir la autorización de ingreso la necesita para iniciar.
+  await denied(jober.rpc("verify_arrival_pin", { p_request_id: changed.request_id, p_pin: changed.pin_code }), /no ha autorizado/);
+  await ok(cliente.rpc("authorize_entry", { p_request_id: changed.request_id, p_terms_version: "DEMO-1" }));
   assert.equal(await verify(PIN), false);
   assert.equal(await verify(changed.pin_code), true);
 });

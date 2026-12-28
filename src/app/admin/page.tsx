@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { BadgesAdmin } from "@/components/BadgesAdmin";
 import { JoberLogo } from "@/components/JoberLogo";
 import { getBackendClient } from "@/lib/backend";
 
@@ -72,7 +73,7 @@ export default function AdminPage() {
   const router = useRouter();
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [section, setSection] = useState<
-    "resumen" | "kyc" | "catalogo" | "tiendas" | "productos" | "disputas"
+    "resumen" | "kyc" | "catalogo" | "tiendas" | "productos" | "medallas" | "disputas"
   >("resumen");
   const [counts, setCounts] = useState({
     categories: 0,
@@ -528,6 +529,7 @@ export default function AdminPage() {
               ["catalogo", "Servicios"],
               ["tiendas", "Tiendas y reclamos"],
               ["productos", "Cat. de productos"],
+              ["medallas", "Medallas"],
               ["disputas", "Disputas"],
             ] as const
           ).map(([id, label]) => (
@@ -848,6 +850,15 @@ export default function AdminPage() {
               ))}
             </div>
           </div>
+        )}
+
+        {section === "medallas" && (
+          <BadgesAdmin
+            onNotice={(message) => {
+              setNotice(message);
+              loadData();
+            }}
+          />
         )}
 
         {section === "disputas" && (

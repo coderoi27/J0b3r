@@ -40,7 +40,9 @@ const propose = async (jober, requestId, price = 500, extra = {}) =>
     )
   ).id;
 const accept = (client, requestId, proposalId) =>
-  client.rpc("accept_proposal", { p_request_id: requestId, p_proposal_id: proposalId });
+  client.rpc("accept_proposal", { p_request_id: requestId, p_proposal_id: proposalId, p_terms_version: "DEMO-1" });
+const REPORT = { p_work_done: "Cambié el empaque y probé la presión.", p_explained_in_person: true };
+const finish = (jober, id, extra = {}) => jober.rpc("finish_job", { p_request_id: id, ...REPORT, ...extra });
 const request = (client, id) => client.get(`service_requests?id=eq.${id}`);
 const status = async (client, id) => (await one(request(client, id))).status;
 const pinOf = async (client, id) =>
@@ -56,7 +58,7 @@ async function jobAt(target) {
   if (target === "ACCEPTED") return id;
   assert.equal(await ok(verify(j1, id, await pinOf(c1, id))), true);
   if (target === "IN_PROGRESS") return id;
-  await ok(j1.rpc("finish_job", { p_request_id: id }));
+  await ok(finish(j1, id));
   if (target === "PENDING_PAYMENT") return id;
   await ok(c1.rpc("confirm_payment", { p_request_id: id }));
   assert.equal(await ok(j1.rpc("confirm_payment", { p_request_id: id })), "COMPLETED");
@@ -226,7 +228,7 @@ describe("ataques", () => {
       () => j1.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
       () => c1.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
       () => admin.update(`service_requests?id=eq.${id}`, { status: "COMPLETED" }),
-      () => j1.rpc("finish_job", { p_request_id: id }),
+      () => finish(j1, id),
       () => j1.rpc("confirm_payment", { p_request_id: id }),
       () => c1.rpc("confirm_payment", { p_request_id: id }),
       () => tercero.rpc("open_dispute", { p_request_id: id, p_reason: "x" }),
@@ -243,7 +245,7 @@ describe("ataques", () => {
       p_specialty_id: specialty, p_title: "x", p_description: "x", p_severity: "LOW", p_approx_zone: "x", p_alcaldia: "x", p_exact_address: "x",
     }), /Cliente/);
     const running = await jobAt("IN_PROGRESS");
-    for (const who of [c1, j2, tercero]) await denied(who.rpc("finish_job", { p_request_id: running }));
+    for (const who of [c1, j2, tercero]) await denied(finish(who, running));
     assert.equal(await status(c1, running), "IN_PROGRESS");
   });
 
@@ -410,7 +412,7 @@ test("Flujo completo: registro, solicitud, propuestas, PIN, término, pago y res
 
   // Disputa: vuelve al estado previo sin saltarse pasos.
   const dispute = await ok(jober.rpc("open_dispute", { p_request_id: id, p_reason: "Duda", p_details: "Ficticia" }));
-  await denied(jober.rpc("finish_job", { p_request_id: id }));
+  await denied(finish(jober, id));
   for (const who of [cliente, jober]) {
     await denied(who.rpc("resolve_dispute", { p_dispute_id: dispute, p_outcome: "RESUME", p_resolution: "x" }));
   }
@@ -420,7 +422,7 @@ test("Flujo completo: registro, solicitud, propuestas, PIN, término, pago y res
     "IN_PROGRESS",
   );
 
-  await ok(jober.rpc("finish_job", { p_request_id: id }));
+  await ok(finish(jober, id));
   assert.equal(await ok(cliente.rpc("confirm_payment", { p_request_id: id, p_amount: 400, p_method: "CASH" })), "PENDING_PAYMENT");
   assert.equal(await ok(jober.rpc("confirm_payment", { p_request_id: id })), "COMPLETED");
 
@@ -433,8 +435,10 @@ test("Flujo completo: registro, solicitud, propuestas, PIN, término, pago y res
   assert.deepEqual(reviews.map((r) => r.is_published), [true, true]);
   const rep = await one(jober.get(`jober_profiles?select=avg_rating,rating_count,completed_jobs,xp_points&id=eq.${jober.joberId}`));
   assert.deepEqual(rep, { avg_rating: 4, rating_count: 1, completed_jobs: 1, xp_points: 50 });
-  const badges = (await ok(jober.get(`jober_badges?jober_id=eq.${jober.joberId}`))).map((b) => b.badge_code).sort();
-  assert.deepEqual(badges, ["SPEED", "TRUST"]);
+  // Una sola marca ya no basta para ganar la medalla.
+  assert.deepEqual(await ok(jober.get(`jober_badges?jober_id=eq.${jober.joberId}`)), []);
+  const progress = await ok(jober.rpc("badge_progress", { p_jober_id: jober.joberId }));
+  assert.deepEqual(progress.filter((b) => b.marks === 1).map((b) => b.badge_code).sort(), ["SPEED", "TRUST"]);
 });
 
 test("Dos aceptaciones simultáneas: solo una gana (10 rondas)", async () => {
@@ -1009,4 +1013,159 @@ describe("reservas", () => {
     assert.equal((await one(c1.get(`schedule_changes?id=eq.${late}`))).status, "EXPIRED");
     await denied(change(c1, id, nextDay()), /antes de iniciar/);
   });
+});
+
+describe("autorización de ingreso y explicación", () => {
+  const auths = (who, id) => who.get(`entry_authorizations?select=*,address&request_id=eq.${id}`);
+  const list = (who, id) =>
+    who.get(`entry_authorizations?select=id,requester_id,jober_id,terms_version,terms_body,job_title,granted_at,activated_at,ended_at,revoked_at&request_id=eq.${id}&order=granted_at`);
+
+  test("RES-08: sin autorización no se acepta la propuesta ni sirve el PIN", async () => {
+    const id = await newRequest(c1);
+    const proposal = await propose(j1, id);
+    for (const version of [undefined, null, "OTRA"]) {
+      await denied(
+        c1.rpc("accept_proposal", { p_request_id: id, p_proposal_id: proposal, p_terms_version: version }),
+        /autorización de ingreso/,
+      );
+    }
+    assert.deepEqual([await status(c1, id), (await ok(c1.get(`request_arrival_codes?request_id=eq.${id}`))).length], ["OPEN", 0]);
+    await ok(accept(c1, id, proposal));
+    const pin = await pinOf(c1, id);
+    for (const who of [c2, j1, tercero, admin, anon]) await denied(who.rpc("revoke_entry", { p_request_id: id }));
+    await ok(c1.rpc("revoke_entry", { p_request_id: id }));
+    await denied(c1.rpc("revoke_entry", { p_request_id: id }), /vigente/);
+    await denied(verify(j1, id, pin), /no ha autorizado/);
+    assert.equal(await status(c1, id), "ACCEPTED");
+    for (const who of [c2, j1, tercero, admin, anon]) await denied(who.rpc("authorize_entry", { p_request_id: id, p_terms_version: "DEMO-1" }));
+    await ok(c1.rpc("authorize_entry", { p_request_id: id, p_terms_version: "DEMO-1" }));
+    await denied(c1.rpc("authorize_entry", { p_request_id: id, p_terms_version: "DEMO-1" }), /ya está autorizado/);
+    assert.equal(await ok(verify(j1, id, pin)), true);
+    const types = (await ok(j1.get(`notifications?related_request_id=eq.${id}`))).map((n) => n.type);
+    for (const type of ["ENTRY_REVOKED", "ENTRY_AUTHORIZED"]) assert.ok(types.includes(type), type);
+  });
+
+  test("RES-09 y RES-10: registro privado que nadie edita, con inicio, término y retiro", async () => {
+    const id = await jobAt("IN_PROGRESS");
+    const [auth] = await ok(list(c1, id));
+    assert.deepEqual([auth.requester_id, auth.jober_id, auth.terms_version, auth.ended_at], [c1.id, j1.joberId, "DEMO-1", null]);
+    assert.ok(auth.activated_at && auth.terms_body.length > 100);
+    assert.equal((await ok(list(j1, id))).length, 1);
+    for (const who of [c2, j2, tercero]) assert.deepEqual(await ok(list(who, id)), []);
+    await denied(list(anon, id));
+    // El domicilio guardado como prueba no sale por la API, ni para las partes ni para Admin.
+    for (const who of [c1, j1, admin]) await denied(auths(who, id));
+    await intact(() => list(c1, id), [c1, j1, admin].flatMap((who) => [
+      () => who.update(`entry_authorizations?id=eq.${auth.id}`, { terms_version: "X" }),
+      () => who.update(`entry_authorizations?id=eq.${auth.id}`, { revoked_at: null }),
+      () => who.insert("entry_authorizations", { request_id: id, requester_id: c1.id, jober_id: j1.joberId, terms_version: "DEMO-1", terms_body: "x", job_title: "x", address: "x" }),
+      () => who.insert("entry_terms", { version: "X", title: "x", body: "x" }),
+    ]));
+    // Retirar con el trabajo en curso avisa y no impide cerrarlo; volver a autorizar deja otro registro.
+    await ok(c1.rpc("revoke_entry", { p_request_id: id }));
+    await ok(c1.rpc("authorize_entry", { p_request_id: id, p_terms_version: "DEMO-1" }));
+    await ok(finish(j1, id));
+    const [first, second] = await ok(list(c1, id));
+    assert.ok(first.revoked_at && !first.ended_at && second.activated_at && second.ended_at && !second.revoked_at);
+    await denied(c1.rpc("authorize_entry", { p_request_id: id, p_terms_version: "DEMO-1" }));
+    // Cancelar también la termina.
+    const cancelled = await jobAt("ACCEPTED");
+    await ok(c1.rpc("cancel_request", { p_request_id: cancelled, p_reason: "Motivo ficticio de prueba" }));
+    assert.ok((await one(list(c1, cancelled))).ended_at);
+  });
+
+  test("RES-11: no se termina sin explicar y solo las partes leen la explicación", async () => {
+    const id = await jobAt("IN_PROGRESS");
+    for (const bad of [
+      { p_work_done: null }, { p_work_done: "Listo" }, { p_work_done: " ".repeat(40) }, { p_work_done: "x".repeat(2001) },
+      { p_recommendations: "x".repeat(1001) }, { p_explained_in_person: false }, { p_explained_in_person: null },
+    ]) await denied(finish(j1, id, bad));
+    await denied(j1.rpc("finish_job", { p_request_id: id }), /Explica/);
+    assert.equal(await status(c1, id), "IN_PROGRESS");
+    await ok(finish(j1, id, { p_recommendations: "Revisar en seis meses." }));
+    const report = (who) => who.get(`job_reports?request_id=eq.${id}`);
+    for (const who of [c1, j1]) {
+      const row = await one(report(who));
+      assert.deepEqual([row.work_done, row.recommendations], [REPORT.p_work_done, "Revisar en seis meses."]);
+    }
+    for (const who of [c2, j2, tercero]) assert.deepEqual(await ok(report(who)), []);
+    await denied(report(anon));
+    await intact(() => report(c1), [
+      () => j1.update(`job_reports?request_id=eq.${id}`, { work_done: "Otra explicación más larga" }),
+      () => c1.update(`job_reports?request_id=eq.${id}`, { work_done: "Otra explicación más larga" }),
+    ]);
+    assert.ok((await ok(c1.get(`notifications?related_request_id=eq.${id}`))).some((n) => n.type === "JOB_FINISHED"));
+  });
+});
+
+test("RES-12: medallas gestionadas por Admin, ganadas con varios trabajos", async () => {
+  const jober = await signUp("jobermedallas");
+  await ok(jober.rpc("complete_registration", { p_role: "JOBER", p_full_name: "Jober Medallas" }));
+  jober.joberId = (await one(jober.get(`jober_profiles?select=id&user_id=eq.${jober.id}`))).id;
+  await works(jober, ["Cuauhtémoc"]);
+  const def = { code: "ORDEN", name: "Orden", description: "Deja limpio el lugar.", sort_order: 5, min_marks: 2, min_rating: 4 };
+  const reviewed = async (tags, rating = 5) => {
+    const id = await newRequest(c1);
+    await ok(accept(c1, id, await propose(jober, id)));
+    await ok(verify(jober, id, await pinOf(c1, id)));
+    await ok(finish(jober, id));
+    await ok(c1.rpc("confirm_payment", { p_request_id: id }));
+    await ok(jober.rpc("confirm_payment", { p_request_id: id }));
+    await ok(jober.rpc("submit_review", { p_request_id: id, p_rating: 5 }));
+    return c1.rpc("submit_review", { p_request_id: id, p_rating: rating, p_badge_tags: tags });
+  };
+  const badge = async (who = jober) => (await ok(who.get(`jober_badges?jober_id=eq.${jober.joberId}&badge_code=eq.ORDEN`)))[0]?.status;
+  const edit = (who, change) => who.update("badge_definitions?code=eq.ORDEN", change);
+
+  for (const who of [c1, jober, anon]) await denied(who.insert("badge_definitions", def));
+  await one(admin.insert("badge_definitions", def));
+  await denied(admin.insert("badge_definitions", { ...def, code: "ORDEN2", name: " orden " }));
+  for (const bad of [{ min_marks: 0 }, { min_rating: 6 }, { name: "" }]) await denied(edit(admin, bad));
+  await denied(edit(admin, { code: "OTRO" }));
+  await intact(() => admin.get("badge_definitions?code=eq.ORDEN"), [
+    () => c1.update("badge_definitions?code=eq.ORDEN", { min_marks: 1 }),
+    () => jober.update("badge_definitions?code=eq.ORDEN", { min_marks: 1 }),
+  ]);
+
+  await ok(await reviewed(["ORDEN"]));
+  assert.equal(await badge(), undefined);
+  await ok(await reviewed(["ORDEN"]));
+  assert.equal(await badge(anon), "ACTIVE");
+  assert.ok((await ok(jober.get("notifications"))).some((n) => n.type === "BADGE_EARNED"));
+
+  // Subir el requisito la retira; bajarlo la devuelve.
+  await one(edit(admin, { min_marks: 3 }));
+  assert.deepEqual([await badge(), await badge(anon)], ["LOST", undefined]);
+  await one(edit(admin, { min_marks: 2 }));
+  assert.equal(await badge(), "ACTIVE");
+
+  // Nadie se la da a mano; quitarla exige motivo, queda registrado y no vuelve sola.
+  for (const who of [jober, admin]) {
+    await denied(who.insert("jober_badges", { jober_id: j2.joberId, badge_code: "ORDEN" }));
+    await denied(who.update(`jober_badges?jober_id=eq.${jober.joberId}`, { progress: 1 }));
+  }
+  const moderate = (who, remove, reason = "Queja ficticia comprobada") =>
+    who.rpc("moderate_badge", { p_jober_id: jober.joberId, p_badge_code: "ORDEN", p_remove: remove, p_reason: reason });
+  for (const who of [c1, jober, anon]) await denied(moderate(who, true));
+  for (const reason of [null, "", "corto"]) await denied(moderate(admin, true, reason), /motivo/);
+  await ok(moderate(admin, true));
+  await denied(moderate(admin, true), /ya cambió/);
+  await ok(await reviewed(["ORDEN"]));
+  assert.equal(await badge(), "LOST");
+  await ok(moderate(admin, false, "Se aclaró la queja ficticia"));
+  assert.equal(await badge(anon), "ACTIVE");
+  const log = `badge_actions?jober_id=eq.${jober.joberId}&order=created_at`;
+  assert.deepEqual((await ok(admin.get(log))).map((a) => a.action), ["REMOVED", "RESTORED"]);
+  for (const who of [c1, jober]) assert.deepEqual(await ok(who.get(log)), []);
+
+  // El avance solo lo ven el propio Jober y Admin.
+  const mine = await ok(jober.rpc("badge_progress", { p_jober_id: jober.joberId }));
+  assert.equal(mine.find((b) => b.badge_code === "ORDEN").marks, 3);
+  assert.ok((await ok(admin.rpc("badge_progress"))).some((b) => b.jober_id === jober.joberId));
+  for (const who of [c1, j2, anon]) await denied(who.rpc("badge_progress", { p_jober_id: jober.joberId }));
+  await denied(jober.rpc("badge_progress"));
+
+  // Desactivada, ya no se puede marcar.
+  await one(edit(admin, { is_active: false }));
+  await denied(await reviewed(["ORDEN"]).catch((e) => e), /Etiqueta/);
 });

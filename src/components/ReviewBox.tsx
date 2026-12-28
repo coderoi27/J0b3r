@@ -1,14 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getBackendClient } from "@/lib/backend";
-
-const JOBER_BADGE_OPTIONS = [
-  { code: "TRUST", label: "Confianza" },
-  { code: "FAIR_PRICE", label: "Precio Justo" },
-  { code: "PROFESSIONAL", label: "Trato Profesional" },
-  { code: "SPEED", label: "Rapidez" },
-] as const;
+import { type BadgeDefinition, loadBadges } from "@/lib/badges";
 
 const REQUESTER_TAG_OPTIONS = [
   { code: "GOOD_MANNER", label: "Buen trato" },
@@ -45,10 +39,26 @@ export function ReviewBox({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const options =
-    direction === "REQUESTER_TO_JOBER"
-      ? JOBER_BADGE_OPTIONS
-      : REQUESTER_TAG_OPTIONS;
+  const [badges, setBadges] = useState<BadgeDefinition[]>([]);
+  const rateJober = direction === "REQUESTER_TO_JOBER";
+  const needsBadges = rateJober && !existingReview;
+
+  // Las medallas las define Admin; sin ellas aún se puede calificar.
+  useEffect(() => {
+    if (!needsBadges) return;
+    let active = true;
+    loadBadges().then(
+      (rows) => active && setBadges(rows.filter((b) => b.is_active)),
+      () => active && setError("No se cargaron las medallas. Recarga la página para marcarlas."),
+    );
+    return () => {
+      active = false;
+    };
+  }, [needsBadges]);
+
+  const options: readonly { code: string; label: string }[] = rateJober
+    ? badges.map((b) => ({ code: b.code, label: b.name }))
+    : REQUESTER_TAG_OPTIONS;
 
   function toggleTag(code: string) {
     setTags((prev) =>

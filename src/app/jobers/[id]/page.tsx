@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { JoberLogo } from "@/components/JoberLogo";
 import { getBackendClient } from "@/lib/backend";
-import { REPUTATION_BADGES } from "@/lib/catalog";
+import { loadBadges } from "@/lib/badges";
 import {
   JOBER_SUMMARY_COLUMNS,
   type JoberSummary,
@@ -32,13 +32,11 @@ interface PublicProfile {
   jober: JoberSummary & { bio: string };
   specialties: string[];
   badges: string[];
+  badgeNames: Record<string, string>;
   reviews: PublicReview[];
   evidences: PublicEvidence[];
   identityReviewed: boolean;
 }
-
-const badgeName = (code: string) =>
-  REPUTATION_BADGES.find((b) => b.code === code)?.name ?? code;
 
 // Solo pide columnas públicas: nada de autores, solicitudes, contacto ni ubicación base.
 async function fetchProfile(id: string): Promise<PublicProfile | null> {
@@ -52,7 +50,7 @@ async function fetchProfile(id: string): Promise<PublicProfile | null> {
   if (!data) return null;
   const jober = data as unknown as PublicProfile["jober"] & { user_id: string };
 
-  const [specs, badges, reviews, evidences, identity] = await Promise.all([
+  const [specs, badges, reviews, evidences, identity, definitions] = await Promise.all([
     backend
       .from("jober_specialties")
       .select("service_specialties(name)")
@@ -79,6 +77,7 @@ async function fetchProfile(id: string): Promise<PublicProfile | null> {
       .limit(12),
     // Requiere sesión; un visitante simplemente no ve el sello.
     backend.rpc("is_identity_reviewed", { p_jober_id: id }),
+    loadBadges(),
   ]);
   if (specs.error || badges.error || reviews.error || evidences.error) {
     throw new Error("No se pudo cargar el perfil completo.");
@@ -91,9 +90,16 @@ async function fetchProfile(id: string): Promise<PublicProfile | null> {
         service_specialties: { name: string } | null;
       }[]
     ).flatMap((s) => (s.service_specialties ? [s.service_specialties.name] : [])),
-    badges: ((badges.data ?? []) as { badge_code: string }[]).map(
-      (b) => b.badge_code,
-    ),
+    badges: definitions
+      .filter(
+        (d) =>
+          d.is_active &&
+          ((badges.data ?? []) as { badge_code: string }[]).some(
+            (b) => b.badge_code === d.code,
+          ),
+      )
+      .map((d) => d.code),
+    badgeNames: Object.fromEntries(definitions.map((d) => [d.code, d.name])),
     reviews: (reviews.data ?? []) as PublicReview[],
     evidences: (evidences.data ?? []) as PublicEvidence[],
     identityReviewed: identity.data === true,
@@ -161,7 +167,8 @@ function ProfileView() {
     );
   }
 
-  const { jober } = profile;
+  const { jober, badgeNames } = profile;
+  const badgeName = (code: string) => badgeNames[code] ?? code;
   return (
     <>
       <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
